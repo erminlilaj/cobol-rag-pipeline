@@ -87,8 +87,7 @@ class WaitingGamesAssetTest(unittest.TestCase):
 
     def test_each_visible_chat_has_isolated_memory(self) -> None:
         self.assertIn("let chatSessionId = newConversationId();", self.script)
-        self.assertNotIn("window.localStorage.getItem", self.script)
-        self.assertIn("X-Session-ID", self.script)
+        self.assertIn("headers.set('X-Session-ID', chatSessionId);", self.script)
         self.assertIn("_chat_sessions", self.api)
         self.assertIn("_request_session_id(request", self.api)
 

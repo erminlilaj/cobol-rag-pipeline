@@ -1,8 +1,64 @@
 """Bounded, evidence-driven recovery; no business-question routing or invented facts."""
 from collections import defaultdict
+from dataclasses import dataclass
 import json
 
 from cobol_rag.investigation_tools import digest
+
+
+@dataclass
+class ExplorationProgress:
+    """Stopping policy for evidence gathering, independent of model transport."""
+
+    stagnant_rounds: int = 0
+    scoped_search_round: int | None = None
+    scoped_followup_rounds: int = 2
+    outline_recovery_used: bool = False
+
+    def observe(self, progressed):
+        self.stagnant_rounds = 0 if progressed else self.stagnant_rounds + 1
+
+    def record_scoped_search(self, attempt, *, all_searched, matches):
+        self.scoped_search_round = attempt
+        self.scoped_followup_rounds = 1 if all_searched and not matches else 2
+        self.observe(True)
+
+    def scoped_search_finished(self, attempt, *, source_only, can_synthesize, restored_source):
+        return (self.scoped_search_round is not None and source_only and can_synthesize
+                and not restored_source and attempt >= self.scoped_search_round + self.scoped_followup_rounds)
+
+    def should_open_outline(self, *, collection_request):
+        return self.stagnant_rounds >= 2 and not self.outline_recovery_used and not collection_request
+
+    def should_stop(self, *, has_source, can_synthesize, collection_request):
+        limit = 2 if has_source and can_synthesize and not collection_request else 3
+        return self.stagnant_rounds >= limit
+
+
+@dataclass
+class RetryProgress:
+    """Track repeated failures while the loop owns execution and tracing."""
+
+    previous_protocol_error: str | None = None
+    repeated_requests: int = 0
+    rejected_answer: tuple | None = None
+
+    def repeated_rejection(self, candidate, issues, evidence_count):
+        signature = (candidate.get('answer'), candidate.get('mode'), candidate.get('status'),
+                     tuple(issues), evidence_count)
+        repeated = self.rejected_answer == signature
+        self.rejected_answer = signature
+        return repeated
+
+    def repeated_protocol_error(self, error):
+        current = error if error.startswith('Invalid decision at ') else None
+        repeated = current is not None and current == self.previous_protocol_error
+        self.previous_protocol_error = current
+        return repeated
+
+    def repeated_request_limit_reached(self):
+        self.repeated_requests += 1
+        return self.repeated_requests >= 2
 
 
 def source_row(row):
@@ -14,8 +70,8 @@ def source_address(row):
     return (str(row.get('program') or '').upper(), str(row.get('source_file') or '').upper(), row['line'])
 
 
-def source_window_already_read(call, evidence):
-    """Skip only fully covered ranges; an overlapping range can add a condition."""
+def source_window_already_read(call, visible_addresses):
+    """Skip a range only if every requested line is in the current prompt."""
     if call['tool'] != 'source_range':
         return False
     args = call['args']
@@ -28,8 +84,7 @@ def source_window_already_read(call, evidence):
         return False
     program = str(args.get('program', '')).upper()
     member = str(args.get('source_file') or program + '.CBL').upper()
-    covered = {source_address(row) for row in evidence.values() if source_row(row)}
-    return all((program, member, line) in covered for line in range(first, last + 1))
+    return all((program, member, line) in visible_addresses for line in range(first, last + 1))
 
 
 def unresolved_source_searches(observations, evidence, programs, maximum=4):
@@ -79,6 +134,7 @@ def recovery_source_evidence(tools, max_chars=20000):
 
     Round-robin across programs avoids one large source window crowding out a
     second program. IDs always refer to registered evidence, never summaries.
+    The character cap may leave some registered lines out of this preview.
     """
     groups = defaultdict(list)
     indexed = defaultdict(dict)

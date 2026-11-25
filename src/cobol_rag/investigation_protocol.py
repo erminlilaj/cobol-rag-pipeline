@@ -108,11 +108,14 @@ TOOL_SCHEMAS = {
 }
 
 
+TOOL_BATCH_LIMIT = 6
+
+
 def decision_schema():
     # A flat envelope avoids recursive unions in inference-server grammars.
     # Per-tool arguments are still strictly validated before execution.
     argument_fields = {key: value for spec in TOOL_SCHEMAS.values() for key, value in spec['properties'].items()}
-    calls = {'type': 'array', 'maxItems': 16, 'items': obj({
+    calls = {'type': 'array', 'minItems': 1, 'maxItems': TOOL_BATCH_LIMIT, 'items': obj({
         'tool': {'enum': list(TOOL_SCHEMAS)}, 'args': obj(argument_fields)}, ['tool', 'args'])}
     schema = obj({'action': {'enum': ['tools', 'final']}, 'calls': calls, 'answer': S,
                 'mode': {'enum': ['technical', 'general', 'conversational', 'clarification']},

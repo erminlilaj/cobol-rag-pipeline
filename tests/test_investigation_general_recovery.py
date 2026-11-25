@@ -1,5 +1,6 @@
 """Regression tests for navigation/protocol/recovery, independent of business codes."""
 from copy import deepcopy
+from dataclasses import replace
 from types import SimpleNamespace
 import json
 import sys
@@ -233,15 +234,67 @@ def test_followup_budget_and_empty_outlines_are_not_synthetic_source(evidence, m
 
 
 def test_skip_only_fully_read_ranges_in_same_member(evidence, monkeypatch):
+    from cobol_rag.investigation_context import visible_source_addresses
     from cobol_rag.investigation_recovery import source_window_already_read
     monkeypatch.setattr(EvidenceTools, 'rows', lambda self, p, t: rows(p, t))
-    evidence.execute('source_range', dict(program='A', start=10, end=15))
+    result = evidence.execute('source_range', dict(program='A', start=10, end=15))
+    visible = visible_source_addresses({'observations': [{'result': result}]})
     def covered(**args):
-        return source_window_already_read(dict(tool='source_range', args=args), evidence.evidence)
+        return source_window_already_read(dict(tool='source_range', args=args), visible)
     assert covered(program='A', start=11, end=14)
     assert not covered(program='A', start=11, end=16)
     assert not covered(program='B', start=11, end=14)
     assert not covered(program='A', source_file='SHARED.CPY', start=11, end=14)
+
+
+def test_investigation_can_cite_a_line_omitted_from_a_wide_read(evidence, monkeypatch):
+    from cobol_rag.investigation_context import visible_source_addresses
+
+    corpus = [dict(program='A', source_file='A.CBL', paragraph='RULE', line=line,
+                   text='MOVE 987 TO AMOUNT.' if line == 140 else 'CONTINUE')
+              for line in range(1, 151)]
+    monkeypatch.setattr(EvidenceTools, 'rows', lambda self, program, table: corpus if table == 'source' else [])
+    monkeypatch.setattr(EvidenceTools, 'mentioned_entities', lambda *args: [])
+    config = AppConfig()
+    config = replace(config, investigation=replace(config.investigation, source_line_limit=240, context_window=32768))
+
+    def read(first, last):
+        return dict(action='tools', calls=[dict(tool='source_range', args=dict(program='A', start=first, end=last))])
+
+    class Replay(FakeBudget):
+        def call(self, _, payload, *args, **kwargs):
+            self.calls += 1
+            address = ('A', 'A.CBL', 140)
+            if self.calls == 1:
+                return read(1, 150)
+            if self.calls == 2:
+                assert address not in visible_source_addresses(payload)
+                omitted = payload['observations'][0]['result']['omitted_source_spans']
+                assert any(span['start'] <= 140 <= span['end'] for span in omitted)
+                return read(140, 140)
+            if self.calls == 3:
+                assert address in visible_source_addresses(payload)
+                row = payload['observations'][-1]['result']['rows'][0]
+                eid = row['evidence_id']
+                return dict(action='final', mode='technical', status='complete',
+                            answer=f'Line 140 moves 987 to AMOUNT. [{eid}]', evidence_ids=[eid])
+            return dict(passed=True, issues=[])
+
+    result = investigate('What assignment is made in A?', config, budget=Replay([]))
+    assert result['status'] == 'complete', result['trace']
+    assert result['tool_calls'] == 2
+    assert '987' in result['answer']
+
+
+def test_tool_batch_limit_agrees_with_the_decision_prompt():
+    from cobol_rag.investigation import SYSTEM
+    from cobol_rag.investigation_protocol import TOOL_BATCH_LIMIT
+
+    call = dict(tool='inventory', args={})
+    assert f'Batch up to {TOOL_BATCH_LIMIT} complementary tools' in SYSTEM
+    validate(dict(action='tools', calls=[call] * TOOL_BATCH_LIMIT), decision_schema())
+    with pytest.raises(ValidationError):
+        validate(dict(action='tools', calls=[call] * (TOOL_BATCH_LIMIT + 1)), decision_schema())
 
 
 @pytest.mark.parametrize('has_copybook_hit', [True, False])
@@ -296,7 +349,7 @@ def test_scoped_literal_fallback_can_find_copybook_and_stops_repeat_exploration(
 
 
 def test_compact_source_packet_reuses_line_provenance_without_repeating_overlaps(evidence):
-    from cobol_rag.investigation import compact_source_packet
+    from cobol_rag.investigation_context import compact_source_packet
     from cobol_rag.investigation_recovery import source_address
     recorded = []
     for line in range(1, 161):

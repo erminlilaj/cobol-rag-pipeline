@@ -1331,7 +1331,8 @@ def test_large_member_preview_preserves_last_name():
 
 
 def test_context_packing_keeps_source_facts_and_does_not_mutate_evidence():
-    from cobol_rag.investigation import pack_observations, SYSTEM
+    from cobol_rag.investigation import SYSTEM
+    from cobol_rag.investigation_context import pack_observations
     rows = [dict(evidence_id='E1', source_file='ERROR.CPY', line=3,
                  statement='EXEC CICS LINK PROGRAM(UTILITY) COMMAREA(ERROR-CODE) LENGTH(4) END-EXEC')]
     newest = dict(result=dict(rows=rows, result_id='new'))

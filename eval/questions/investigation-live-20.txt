@@ -1,0 +1,20 @@
+In PDHVAL50, what does VALOR-RCPR-14XX-175X do when WTIPO-COMPET is D, and which initial assignments does that branch bypass? Cite the source.
+In PDHVAL11, which actual program is called through WNOMEPGM in CALL-PD2DF, and which parameter is passed? Cite the assignment and CALL.
+How are accounting items 1752 and 1753 calculated in PDHVAL50 and PDHVAL51? Explain the conditions and distinguish verified behavior from unresolved parts.
+Which JCL job and step execute PDACQMIS? Cite the JCL source.
+Which analyzed JCL job steps execute PD1ER? Cite the matching records or explain what the available JCL coverage establishes if there are none.
+In PDB305, which COMMAREA is passed to PD1AC, and in which paragraph does the call occur? Cite the statement.
+In PDCBVC, is PD1FS00 invoked by a COBOL CALL, CICS LINK, or CICS XCTL? Give the paragraph and cite the statement.
+Which external program targets are invoked by both PDB305 and PDCBVC? Give the invocation type for each shared target and cite evidence from both programs.
+Which copybooks are included by both PDB305 and PDCBVC? List the shared copybooks and cite the evidence from both programs.
+How many recorded source members does PDB305 have, including its main COBOL member and recorded copybook members? Cite the inventory used for the count.
+Where does PDHVAL11 set WNOMEPGM before CALL-PD2DF, and what exact CALL USING statement follows? Cite both source locations.
+In PDHVAL50 only, show one fixed assignment for item 1752 that distinguishes 2020 from other years. Explain the enclosing conditions and when the initial block is bypassed.
+List the first three copybooks included by both PDB305 and PDCBVC in alphabetical order. Cite the inclusion evidence from each program.
+Which external program targets does PDCBVC invoke that PDB305 does not? Cite the evidence for the difference.
+How many source-member records are there for PDB305, including its COBOL and copybook members? Return only the count.
+For PD1ER, distinguish the number of analyzed JCL jobs known to the library from the number of recorded steps linked to PD1ER. Cite the evidence.
+For the JCL step that runs PDACQMIS, quote the EXEC and PARM as written in the source. Give resolved values only if the invocation evidence establishes them.
+Where do PDB305 and PDCBVC each invoke PD0UTI01? Give the paragraph, invocation type, and source location for each program.
+What data area is passed using COBOL CALL from PDCBVC to PXRSEMAF? Identify the containing paragraph and cite the statement.
+In which COBOL section do PDB305 and PDCBVC each include PDRTWA2? Give both source locations.

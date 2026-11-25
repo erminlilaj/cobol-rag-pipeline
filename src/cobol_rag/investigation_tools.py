@@ -588,7 +588,8 @@ class EvidenceTools:
             # Preserve leaf provenance through nested n-way comparisons.
             leaves = [member for row in left + right for member in row.get('members', [row])]
             rows = [{'name': v, 'members': [{k: r[k] for k in
-                     ('name', 'program', 'caller', 'target', 'call_type', 'paragraph', 'line_start', '_artifact', '_row_id') if k in r}
+                     ('name', 'program', 'caller', 'target', 'call_type', 'paragraph',
+                      'source_file', 'line', 'line_start', '_artifact', '_row_id') if k in r}
                      for r in leaves if str(field(r, key)).upper() == v],
                      '_artifact': 'derived_set_operation', '_row_id': digest((recipe, v))} for v in sorted(values)]
             if key != 'name':
@@ -1124,8 +1125,9 @@ class EvidenceTools:
             if tool == 'query' and table and table.startswith('jcl_'):
                 summary['source_artifacts'] = ['jcl.file_io.json']
                 summary['programs'] = sorted({program.upper() for program in args['programs']})
-                summary['evidence_scope'] = ('Recorded JCL links and DD evidence only. No matching rows does not '
-                    'prove that a program never runs in JCL or that no JCL was supplied.')
+                summary['evidence_scope'] = ('Recorded JCL links and DD evidence only. Known jobs counts the '
+                    'analyzed JCL library, not jobs linked to the program. No matching rows does not prove '
+                    'that a program never runs in JCL or that no JCL was supplied.')
                 summary['jcl_coverage'] = []
                 for program in summary['programs']:
                     content = self.load(program, 'jcl.file_io.json').get('content', {})

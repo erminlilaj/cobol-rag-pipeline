@@ -121,7 +121,8 @@ def decision_schema():
                 'mode': {'enum': ['technical', 'general', 'conversational', 'clarification']},
                 'status': {'enum': ['complete', 'partial']}, 'requirements': STRINGS,
                 'evidence_ids': STRINGS, 'result_id': {'type': ['string', 'null']},
-                'collection_output': {'enum': ['list', 'count', 'summary']},
+                'collection_output': {'enum': ['list', 'count', 'summary'],
+                                      'description': 'Optional presentation label. Put all facts and members in answer.'},
                 'request_contract': REQUEST,
                 'coverage': {'type': 'array', 'items': obj({'requirement': S, 'status': {'enum': ['answered', 'unavailable']}}, ['requirement', 'status'])}}, ['action'])
     schema['allOf'] = [

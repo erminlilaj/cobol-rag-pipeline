@@ -306,6 +306,8 @@ async function resetCollection() {
 function activityPhase(phase) {
     return ({resolution: 'Resolving the request and scope', decision: 'Selecting evidence tools or preparing the answer',
         review: 'Checking the answer against evidence', partial_synthesis: 'Preparing a supported partial answer',
+        collection_scope_review: 'Checking that the collection matches the question',
+        focused_partial_synthesis: 'Retrying with a shorter evidence packet',
         tool_repair: 'Correcting invalid tool arguments', answer_repair: 'Repairing an answer after validation',
         evidence_recovery: 'Retrieving missing evidence after validation', final_synthesis: 'Writing from existing evidence',
         input_translation: 'Translating the question', output_translation: 'Translating the answer',

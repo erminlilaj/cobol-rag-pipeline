@@ -2,6 +2,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 import json
+import re
 
 from cobol_rag.investigation_tools import digest
 
@@ -23,9 +24,9 @@ class ExplorationProgress:
         self.scoped_followup_rounds = 1 if all_searched and not matches else 2
         self.observe(True)
 
-    def scoped_search_finished(self, attempt, *, source_only, can_synthesize, restored_source):
+    def scoped_search_finished(self, attempt, *, source_only, can_synthesize):
         return (self.scoped_search_round is not None and source_only and can_synthesize
-                and not restored_source and attempt >= self.scoped_search_round + self.scoped_followup_rounds)
+                and attempt >= self.scoped_search_round + self.scoped_followup_rounds)
 
     def should_open_outline(self, *, collection_request):
         return self.stagnant_rounds >= 2 and not self.outline_recovery_used and not collection_request
@@ -183,6 +184,16 @@ def outline_followups(tools, seen, maximum=2):
     for row in tools.evidence.values():
         if row.get('_artifact') == 'source.outline':
             groups[row.get('program')].append(row)
+    def conditional_hits(row):
+        # Exact comparisons are stronger navigation clues than a token in an OR
+        # list or a paragraph header. The subsequent read still supplies proof.
+        hits = row.get('matches', [])
+        exact = sum(bool(re.search(r"(?:=|\bEQUAL(?:S|\s+TO)?\b)\s*['\"\w]",
+                                   str(hit.get('text', '')), re.I)) for hit in hits)
+        return (exact / max(1, len(hits)), exact)
+
+    for outlines in groups.values():
+        outlines.sort(key=conditional_hits, reverse=True)
     calls = []
     for index in range(max((len(rows) for rows in groups.values()), default=0)):
         for rows in groups.values():
@@ -207,3 +218,8 @@ def outline_followups(tools, seen, maximum=2):
                 if len(calls) >= maximum:
                     return calls
     return calls
+
+
+def generation_repeated(error):
+    """Identify a provider's repetition guard without guessing from HTTP status."""
+    return 'token repeat limit reached' in str(error).casefold()

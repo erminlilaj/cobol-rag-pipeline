@@ -91,6 +91,28 @@ def test_recovery_reads_actual_body_and_keeps_limits(evidence, monkeypatch):
     assert all(row['evidence_id'] in evidence.evidence for row in snapshot['rows'])
 
 
+def test_outline_recovery_prefers_direct_conditions_to_bare_mentions(evidence):
+    for name, line, hit in [('REFERENCE', 10, "OR '9876' OR '1010'"),
+                            ('RULE', 30, "IF ITEM-CODE = '9876'")]:
+        evidence.register(dict(program='A', source_file='A.CBL', _artifact='source.outline', name=name,
+                               first_line=line, last_line=line + 4, matches=[{'line': line + 1, 'text': hit}]))
+    calls = outline_followups(evidence, set(), maximum=1)
+    assert calls[0]['args']['start'] == 30
+
+
+def test_review_keeps_origin_and_destination_branches_distinct(evidence):
+    from cobol_rag.source_review import review_context
+    for line, paragraph, text in [
+        (4, 'ORIGIN', "IF KEY = 'A'"), (5, 'ORIGIN', 'GO TO DEST'),
+        (6, 'DEST', 'DEST.'), (7, 'DEST', "IF KEY = 'A'"),
+        (8, 'DEST', 'MOVE 8 TO AMOUNT.'),
+    ]:
+        evidence.register(dict(program='A', source_file='A.CBL', line=line, paragraph=paragraph, text=text))
+    windows = review_context(evidence, [dict(program='A', name='ORIGIN', entity_type='paragraph')])['condition_windows']
+    assert [(row['paragraph'], row['recorded_through_period']) for row in windows] == [('ORIGIN', False), ('DEST', True)]
+    assert [line['line'] for line in windows[0]['source']] == [4, 5]
+
+
 def test_evidence_progress_does_not_reward_changed_outline_terms_or_page_handles(evidence, monkeypatch):
     monkeypatch.setattr(EvidenceTools, 'rows', lambda self, p, t: rows(p, t))
     evidence.execute('source_outline', dict(program='A', terms=['9876']))
@@ -164,6 +186,94 @@ def test_partial_synthesis_retains_source_after_empty_observations_and_checks_re
     assert result and result['status'] == 'partial'
     budget = PartialBudget([answer, dict(passed=False, issues=['Contradicts the enclosing condition'])])
     assert synthesize_partial('Explain A and B', dict(output='other'), [], evidence, [], [], budget, []) is None
+
+
+def test_structured_collection_metadata_does_not_replace_the_answer_or_its_citations(evidence):
+    raw = dict(action='final', mode='technical', status='complete', answer='Value [E999]',
+               collection_output={'members': ['UNVERIFIED']}, evidence_ids=['E999'])
+    corrected = normalize_decision(raw, evidence)
+    validate(corrected, decision_schema())
+    assert 'collection_output' not in corrected
+    assert corrected['answer'] == raw['answer'] and corrected['evidence_ids'] == raw['evidence_ids']
+    assert 'unknown_evidence_reference' in answer_checks('List values', corrected, evidence, [])
+
+
+def test_provider_repetition_retries_with_a_smaller_evidence_packet_and_keeps_review(evidence, monkeypatch):
+    monkeypatch.setattr(EvidenceTools, 'rows', lambda self, p, t: rows(p, t))
+    monkeypatch.setattr(EvidenceTools, 'mentioned_entities', lambda *args: [])
+    phases = []
+
+    class RepetitionBudget(FakeBudget):
+        config = AppConfig()
+        maximum = 12
+        synthesis_reserve = 2
+
+        def call(self, system, payload, *args, phase, **kwargs):
+            phases.append(phase)
+            if phase == 'partial_synthesis':
+                self.calls += 1
+                raise RuntimeError('prediction aborted, token repeat limit reached (status code: 500)')
+            if phase == 'focused_partial_synthesis':
+                assert not payload['observations']
+                source = payload['retained_source_evidence']['rows']
+                assert any('MOVE 12345' in row['text'] for row in source)
+                self.calls += 1
+                return dict(action='final', mode='technical', status='partial',
+                            answer='A assigns 12345 in 2020 and 67890 otherwise; B remains unverified.',
+                            evidence_ids=[row['evidence_id'] for row in source])
+            return super().call(system, payload, *args, phase=phase, **kwargs)
+
+    reads = [dict(action='tools', calls=[dict(tool='source_range', args=dict(program='A', start=a, end=b))])
+             for a, b in [(10, 16), (30, 40), (50, 60)]]
+    budget = RepetitionBudget([*reads, dict(passed=True, issues=[])])
+    question = 'Explain the item rule in A and B.'
+    result = investigate(question, AppConfig(), budget=budget, resolved_request=dict(
+        resolved_question=question, output='other', depth='detailed', limit=None))
+    assert result['status'] == 'partial', result['trace']
+    assert phases[-3:] == ['partial_synthesis', 'focused_partial_synthesis', 'review']
+    assert any(step.get('provider_repetition') for step in result['trace'])
+
+
+def test_cross_program_search_allows_final_answer_if_last_lookup_adds_source(evidence, monkeypatch):
+    def corpus(self, program, table):
+        if program == 'A':
+            return rows(program, table)
+        if table != 'source':
+            return []
+        return [dict(program='B', source_file='B.CBL', paragraph='ALT', line=line, text=text,
+                     division='PROCEDURE DIVISION', _artifact='program.source_lines.jsonl')
+                for line, text in enumerate(['ALT.', 'IF ITEM-TYPE = SPECIAL', 'MOVE 8 TO AMOUNT.', 'END-IF.'], 10)]
+
+    monkeypatch.setattr(EvidenceTools, 'rows', corpus)
+    monkeypatch.setattr(EvidenceTools, 'mentioned_entities', lambda *args: [
+        dict(entity_type='program', name=owner, program=owner) for owner in ('A', 'B')])
+    phases = []
+
+    class FinalBudget(FakeBudget):
+        maximum = 12
+        synthesis_reserve = 2
+
+        def call(self, system, payload, *args, phase, **kwargs):
+            phases.append(phase)
+            if phase == 'final_synthesis':
+                assert any('MOVE 8 TO AMOUNT' in row['text'] for row in payload['observations'][-1]['result']['rows'])
+                ids = [row['evidence_id'] for obs in payload['observations'] for row in obs['result']['rows']
+                       if row.get('_artifact') == 'program.source_lines.jsonl']
+                self.calls += 1
+                return dict(action='final', mode='technical', status='complete', evidence_ids=ids,
+                            answer='A uses the year-dependent amounts for item 9876. B assigns 8 for the SPECIAL type.')
+            return super().call(system, payload, *args, phase=phase, **kwargs)
+
+    outlines = [dict(tool='source_outline', args=dict(program=owner, terms=['9876'])) for owner in ('A', 'B')]
+    reads = [dict(tool='source_range', args=dict(program=owner, start=10, end=16)) for owner in ('A', 'B')]
+    budget = FinalBudget([dict(action='tools', calls=calls) for calls in (outlines, [reads[0]], [reads[1]])]
+                         + [dict(passed=True, issues=[])])
+    question = 'Explain the rules for amounts in A and B.'
+    result = investigate(question, AppConfig(), budget=budget, resolved_request=dict(
+        resolved_question=question, output='other', depth='detailed', limit=None))
+    assert result['status'] == 'complete', result['trace']
+    assert phases[-2:] == ['final_synthesis', 'review']
+    assert any(step.get('status') == 'finalize_fresh_source' for step in result['trace'])
 
 
 def test_actual_budget_repairs_terms_and_empty_optional_metadata(monkeypatch):

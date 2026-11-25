@@ -25,6 +25,9 @@ def review_context(tools, entities=()):
             for number in range(line, line + 24):
                 if number not in rows:
                     break
+                other_paragraph = rows[number].get('paragraph')
+                if other_paragraph and row.get('paragraph') and other_paragraph != row['paragraph']:
+                    break
                 source = rows[number]['text']
                 span.append({'line': number, 'text': source})
                 unquoted = re.sub(r"'(?:[^']|'')*'|\"[^\"]*\"", '', source)
@@ -32,7 +35,9 @@ def review_context(tools, entities=()):
                     complete = True
                     break
             branches.append({'program': program, 'source_file': member, 'start': line,
-                             'contains_focal_name': any(re.search(r'(?<![A-Z0-9-])' + re.escape(name) +
+                             'paragraph': row.get('paragraph'),
+                             'contains_focal_name': str(row.get('paragraph') or '').upper() in names or
+                             any(re.search(r'(?<![A-Z0-9-])' + re.escape(name) +
                                                                 r'(?![A-Z0-9-])', text.upper()) for name in names),
                              'recorded_through_period': complete, 'source': span})
     branches.sort(key=lambda row: (not row['contains_focal_name'], row['start']))
@@ -41,6 +46,14 @@ def review_context(tools, entities=()):
     owners = {}
     for row in branches:
         owners.setdefault(row['program'], []).append(row)
+    for program, rows in owners.items():
+        first_by_paragraph = {}
+        for row in rows:
+            address = (row['source_file'], row['paragraph'])
+            first_by_paragraph.setdefault(address, row)
+        first = list(first_by_paragraph.values())
+        first_ids = {id(row) for row in first}
+        owners[program] = first + [row for row in rows if id(row) not in first_ids]
     interleaved = [rows[index] for index in range(max((len(rows) for rows in owners.values()), default=0))
                    for rows in owners.values() if index < len(rows)]
     for row in interleaved[:4]:

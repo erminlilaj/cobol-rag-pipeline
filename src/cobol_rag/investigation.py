@@ -2170,14 +2170,23 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
             trace.append({'status': 'error', 'error': str(exc)[:500],
                           **({'failed_call': deepcopy(exc.failed_call)} if getattr(exc, 'failed_call', None) else {})})
             if isinstance(exc, ReviewProtocolError):
-                break
-            if budget.calls >= core_limit - 1 or time.monotonic() >= budget.deadline:
+                trace.append({'status': 'stopped_review_protocol_error'})
                 break
             # Schema and tool failures may be repaired, but consume the same global budget.
             if 'Context budget exceeded' in str(exc):
                 # Do not turn overflow into an answer without its source facts.
                 # Explicitly fail instead of presenting metadata as evidence.
+                trace.append({'status': 'stopped_context_limit'})
                 break
+            if budget.calls >= core_limit - 1 or time.monotonic() >= budget.deadline:
+                break
+    if candidate is None and not any(step.get('status', '').startswith('stopped_') for step in trace):
+        if time.monotonic() >= budget.deadline:
+            trace.append({'status': 'stopped_deadline'})
+        elif errors == ['Tool budget exhausted.']:
+            trace.append({'status': 'stopped_tool_limit'})
+        elif budget.calls >= core_limit - 1 or attempts >= config.investigation.max_model_calls + 2:
+            trace.append({'status': 'stopped_model_limit'})
     if candidate is None and tools.evidence and getattr(budget, 'synthesis_reserve', 0):
         emit_progress('recovery', 'Preparing a supported partial answer from available evidence.')
         candidate = synthesize_partial(question, request, requirements, tools, observations,
@@ -2195,10 +2204,7 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
     if candidate is None:
         if trace and trace[-1].get('status') == 'partial_synthesis_rejected':
             errors = [trace[-1]['error']]
-        stopped = any(step.get('status') == 'stopped_repeated_answer' for step in trace)
-        return {'answer': ('I could not verify this answer because the same unsupported response failed validation twice.'
-                           if stopped else 'I could not verify a complete answer within the investigation budget. '
-                           'The request was not treated as an unknown question, but the evidence or interpretation still needs clarification.'),
+        return {'answer': 'The investigation ended without a verified answer.',
                 'mode': 'clarification', 'status': 'failed', 'errors': errors or ['budget_exhausted'],
                 'evidence_ids': [], 'tools': tools, 'trace': trace, 'model_calls': budget.calls, 'tool_calls': tool_calls,
                 'requirements': requirements}

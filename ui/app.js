@@ -325,6 +325,51 @@ function activityScope(scope = {}) {
         scope.target ? 'target ' + activityValues(scope.target).join(', ') : ''].filter(Boolean).join(' · ');
 }
 
+function investigationFailureSummary(response) {
+    const debug = response.debug;
+    if (debug?.execution_strategy !== 'model_led_investigation' || debug.answer_status !== 'failed' ||
+        debug.evidence_validation?.passed === true) return null;
+
+    const steps = debug.investigation?.steps ?? debug.plan?.steps ?? [];
+    const stopMessages = {
+        stopped_no_progress: 'Repeated lookups stopped adding new evidence.',
+        stopped_bounded_source_exploration: 'The bounded cross-program source search ended.',
+        stopped_repeated_answer: 'The same draft failed validation twice.',
+        stopped_repeated_protocol_error: 'The model repeated the same invalid response format after a retry.',
+        stopped_repeated_request: 'The model kept requesting a lookup that added no evidence.',
+        stopped_review_protocol_error: 'The reviewer did not return a usable validation response.',
+        stopped_context_limit: 'The evidence and instructions exceeded the model request’s context limit.',
+        stopped_deadline: 'The investigation reached its time limit.',
+        stopped_tool_limit: 'The investigation reached its tool-call limit.',
+        stopped_model_limit: 'The investigation reached its model-call or retry limit.',
+    };
+    const stop = steps.findLast(step => Object.hasOwn(stopMessages, step.status));
+    const failedPartial = steps.findLast(step => step.status === 'partial_synthesis_rejected');
+    const normalize = text => String(text).replace(/\s+/g, ' ').trim().slice(0, 340);
+    const outcomes = steps.flatMap(step => {
+        if (!step.tool || (step.status !== 'ok' && !(step.recovery === 'unresolved_program' && Number.isInteger(step.returned)))) return [];
+        const scope = activityScope(step.args);
+        const description = [step.tool.replaceAll('_', ' '), scope].filter(Boolean).join(' — ');
+        const count = step.returned;
+        const outcome = count === 0 && step.args?.limit === 0 ? 'count only'
+            : count === 0 ? 'no rows returned' : Number.isInteger(count) ? count + ' rows returned' : 'completed';
+        return [normalize(description + ' · ' + outcome)];
+    });
+    const latestChecks = [...new Set(outcomes.reverse())].slice(0, 3).reverse();
+    const reason = failedPartial?.error || activityValues(debug.evidence_validation?.reasons ?? debug.validation?.reasons)
+        .find(text => text && text !== 'budget_exhausted') ||
+        (stop && (stop.error || activityValues(stop.issues)[0]));
+    const sections = ['The investigation ended without a verified answer.'];
+    if (latestChecks.length) {
+        sections.push('Recent checks\n\n' + latestChecks.map(check => '- ' + check).join('\n'));
+    }
+    if (stop) sections.push('Why it stopped\n' + stopMessages[stop.status]);
+    if (failedPartial) sections.push('The fallback did not produce a verified partial answer.');
+    if (reason) sections.push('Last reported blocker\n' + normalize(reason));
+    if (!stop && !reason) sections.push('The trace did not record an exact stop reason.');
+    return sections.join('\n\n');
+}
+
 function activityMeaning(event) {
     const d = event.details || {};
     return d.purpose || ({
@@ -639,7 +684,7 @@ async function askOne(text) {
         waiting.finish?.();
         data.live_progress = waiting.snapshot?.() || [];
         data.live_progress_truncated = waiting.truncated?.() || false;
-        appendMessage('assistant', data.answer, data.sources, data);
+        appendMessage('assistant', investigationFailureSummary(data) ?? data.answer, data.sources, data);
         return true;
     } catch (error) {
         if (error.name === 'AbortError') {
@@ -765,7 +810,53 @@ chatInput.addEventListener('input', function() {
     this.style.height = `${this.scrollHeight}px`;
 });
 
+function initSidebar() {
+    const layout = document.getElementById('app-layout');
+    const sidebar = document.getElementById('workspace-sidebar');
+    const toggle = document.getElementById('toggle-sidebar');
+    const close = document.getElementById('close-sidebar');
+    const preferenceKey = 'cobol-rag.sidebar';
+    const narrowLayout = window.matchMedia('(max-width: 760px)');
+    let preference;
+    try {
+        preference = window.localStorage.getItem(preferenceKey);
+    } catch {
+        // The controls still work when browser storage is unavailable.
+    }
+
+    function setOpen(open) {
+        if (!open && sidebar.contains(document.activeElement)) toggle.focus();
+        sidebar.hidden = !open;
+        layout.dataset.sidebar = open ? 'open' : 'closed';
+        toggle.setAttribute('aria-expanded', String(open));
+        toggle.title = open ? 'Hide sidebar' : 'Show sidebar';
+    }
+
+    function choose(open) {
+        preference = open ? 'open' : 'closed';
+        setOpen(open);
+        try {
+            window.localStorage.setItem(preferenceKey, preference);
+        } catch {
+            // The preference still applies for the current page.
+        }
+    }
+
+    function applyDefault() {
+        setOpen(preference === 'open' || (preference !== 'closed' && !narrowLayout.matches));
+    }
+
+    applyDefault();
+    narrowLayout.addEventListener('change', applyDefault);
+    toggle.addEventListener('click', () => choose(sidebar.hidden));
+    close.addEventListener('click', () => {
+        choose(false);
+        toggle.focus();
+    });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
+    initSidebar();
     loadHealth();
     loadInbox();
 });

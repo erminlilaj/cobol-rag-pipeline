@@ -212,6 +212,46 @@ test('a cancelled server response is discarded rather than shown as an answer', 
     assert.ok(!chat.messages.some(message => message[1] === 'Obsolete answer'));
 });
 
+test('failed investigations surface recorded checks and the stop reason in the chat', async () => {
+    const chat = page();
+    chat.get('chat-input').value = 'How is AMOUNT assigned in DEMO?';
+    const sending = chat.send();
+    chat.requests[0].resolve({
+        answer: 'Generic failure',
+        debug: {
+            execution_strategy: 'model_led_investigation',
+            answer_status: 'failed',
+            evidence_validation: {passed: false, reasons: ['The draft did not cite the enclosing condition.']},
+            investigation: {steps: [
+                {tool: 'source_range', args: {program: 'DEMO', start: 8, end: 11}, status: 'ok', returned: 4},
+                {tool: 'search', args: {programs: ['DEMO']}, recovery: 'unresolved_program', returned: 0},
+                {status: 'stopped_no_progress'},
+                {status: 'partial_synthesis_rejected', error: 'The reviewer could not verify the enclosing condition.'},
+            ]},
+        },
+    });
+    await sending;
+    const answer = chat.messages.at(-1)[1];
+    assert.match(answer, /DEMO · lines 8–11 · 4 rows returned/);
+    assert.match(answer, /DEMO · no rows returned/);
+    assert.match(answer, /Repeated lookups stopped adding new evidence/);
+    assert.match(answer, /fallback did not produce a verified partial answer/);
+    assert.match(answer, /reviewer could not verify the enclosing condition/);
+    assert.doesNotMatch(answer, /Generic failure/);
+});
+
+test('a supported partial answer remains visible in the chat', async () => {
+    const chat = page();
+    chat.get('chat-input').value = 'Compare A and B';
+    const sending = chat.send();
+    const answer = 'A assigns 8. B remains unverified.';
+    chat.requests[0].resolve({answer, debug: {
+        execution_strategy: 'model_led_investigation', answer_status: 'partial',
+    }});
+    await sending;
+    assert.equal(chat.messages.at(-1)[1], answer);
+});
+
 test('batch dialog counts nonblank lines and preserves an unsubmitted draft', () => {
     const {get, requests} = page();
     get('open-batch-btn').emit('click');

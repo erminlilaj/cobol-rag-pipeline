@@ -182,7 +182,12 @@ class EvidenceTools:
     def root(self, program):
         program = str(program).upper()
         if program not in self.programs:
-            raise ToolError(f'Unknown analyzed program {program}; available: {self.programs}.')
+            shown = ', '.join(self.programs[:25])
+            if len(self.programs) > 25:
+                shown += f', ... ({len(self.programs)} analyzed programs in total)'
+            raise ToolError(f'{program} is not in the analyzed program registry (available: {shown}). '
+                            'To answer whether it exists, call describe(identifier) or inventory and cite that '
+                            'result; this error itself is not citable evidence.')
         base = artifacts.find_final_scripts_root()
         root = artifacts.find_program_artifact_root(base, program) if base else None
         if root is None:

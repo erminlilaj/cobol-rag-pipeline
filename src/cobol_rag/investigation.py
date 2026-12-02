@@ -21,7 +21,7 @@ from cobol_rag.conversation_memory import reference_context
 from cobol_rag.investigation_context import prepare_prompt, source_spans, visible_source_addresses
 from cobol_rag.investigation_delivery import exact_collections, render_collection
 from cobol_rag.investigation_recovery import (ExplorationProgress, RetryProgress, evidence_progress, generation_repeated,
-    recovery_source_evidence, outline_followups, source_address, source_row, source_window_already_read, unresolved_source_searches)
+    OUTPUT_TRUNCATED, recovery_source_evidence, outline_followups, source_address, source_row, source_window_already_read, unresolved_source_searches)
 from cobol_rag.activity_context import model_context, tool_context, source_preview
 
 SYSTEM = '''You are a COBOL analysis assistant using read-only evidence tools.
@@ -406,6 +406,25 @@ def normalize_decision(decision, tools):
                 raise ToolError('Conflicting sort directions.')
             if isinstance(order.get('field'), str) and direction in {'asc', 'desc'}:
                 args['order_by'] = ('-' if direction == 'desc' else '') + order['field']
+        # Exact equivalents of valid line reads. Only all-integer, unambiguous shapes are
+        # rewritten; a paragraph read, a half-open range or two representations of the
+        # address at once stay as received so normal validation reports them.
+        def is_int(value):
+            return type(value) is int
+        if (call.get('tool') == 'source' and is_int(args.get('start')) and is_int(args.get('end'))
+                and 'spans' not in args and 'paragraph' not in args):
+            args['spans'] = [[args.pop('start'), args.pop('end')]]
+        if call.get('tool') == 'source_range' and 'spans' in args and not ({'start', 'end'} & set(args)):
+            spans = args['spans']
+            if isinstance(spans, list) and len(spans) == 2 and all(is_int(n) for n in spans):
+                spans = [spans]
+            if (isinstance(spans, list) and spans and all(
+                    isinstance(span, list) and len(span) == 2 and all(is_int(n) for n in span) for span in spans)):
+                if len(spans) == 1:
+                    args['start'], args['end'] = spans[0]
+                    del args['spans']
+                else:
+                    call['tool'], args['spans'] = 'source', spans   # several ranges: the spans tool reads them all
         if call.get('tool') == 'source' and 'spans' in args:
             if args.get('paragraph') and args['spans'] in ('body', 'all', ['body'], ['all'], ['start', 'end']):
                 # Whole-body aliases are unambiguous only with an explicit paragraph.
@@ -590,6 +609,11 @@ class Budget:
             result = parse_model_json(str(response.message.content or ''))
         except Exception as error:
             event.update(status='invalid_json', error_type=type(error).__name__)
+            if event.get('stop_reason') == 'length':
+                # Cut off by the output cap, not malformed by choice: say so, so the next
+                # attempt can be shorter instead of repeating the same overlong text.
+                event['status'] = 'output_truncated'
+                raise OutputTruncated(str(error), output_tokens) from error
             raise
         if output_schema:
             from jsonschema import validate, ValidationError
@@ -653,6 +677,21 @@ def metric_label_errors(answer, evidence):
 
 class ReviewProtocolError(ToolError):
     """The review itself is invalid; rewriting the answer cannot repair it."""
+
+
+class OutputTruncated(ToolError):
+    """The model hit its output cap mid-response. The text cannot be repaired, only shortened.
+
+    The JSON parser's own message ("Unterminated string ...") tells the model nothing it
+    can act on, so name the real cause and the remedy. The parser detail is kept out of
+    the message on purpose and stored on the exception.
+    """
+    def __init__(self, detail, output_tokens):
+        super().__init__(f'{OUTPUT_TRUNCATED}: the response reached the {output_tokens}-token output limit '
+                         'before its JSON was complete. Respond again with a much shorter answer: fewer '
+                         'details and one short paragraph per point, keeping every required field. '
+                         'Do not repeat the previous text.')
+        self.detail, self.output_tokens = detail, output_tokens
 
 
 def review_answer(budget, instructions, payload, trace):

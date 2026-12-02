@@ -6,6 +6,10 @@ import re
 
 from cobol_rag.investigation_tools import digest
 
+# Start of the error the model sees when a response hit the output cap. It is also
+# how a repeated truncation is recognised, so the retry guard needs no extra state.
+OUTPUT_TRUNCATED = 'Output truncated at the model output limit'
+
 
 @dataclass
 class ExplorationProgress:
@@ -52,7 +56,7 @@ class RetryProgress:
         return repeated
 
     def repeated_protocol_error(self, error):
-        current = error if error.startswith('Invalid decision at ') else None
+        current = error if error.startswith(('Invalid decision at ', OUTPUT_TRUNCATED)) else None
         repeated = current is not None and current == self.previous_protocol_error
         self.previous_protocol_error = current
         return repeated

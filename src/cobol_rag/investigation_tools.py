@@ -481,6 +481,10 @@ class EvidenceTools:
                                      if row.get(key) not in (None, '')) or str(row.get('source') or table)
             if table.startswith('jcl_') and isinstance(row.get('source'), str) and row['source']:
                 row.setdefault('source_file', Path(row['source'].replace('\\', '/')).name)
+            if table.startswith('jcl_') and isinstance(row.get('step'), str) and row['step']:
+                # `step` keeps the recorded value, which can be JOB.STEP qualified. A model that
+                # knows only the bare name matched nothing on it; filter on step_name instead.
+                row.setdefault('step_name', row['step'].rsplit('.', 1)[-1])
             if table == 'variable_access' and isinstance(row.get('line_start'), int) and row['line_start'] < 1:
                 row['recorded_line_start'] = row['line_start']
                 row['line_start'] = None
@@ -758,6 +762,37 @@ class EvidenceTools:
             result[direction] = {'total': len(selected), 'complete': len(selected) <= 20,
                 'rows': [{'evidence_id': self.register(r), **r} for r in selected[:20]]}
         return result
+
+    def review_candidates_without_inclusion(self, args):
+        """Name review candidates that a needs_review/proven_unused query cannot show.
+
+        The review artifact lists copybooks per program, but the copybooks table holds only
+        the program's own COPY statements. Filtering it by a review flag therefore omits any
+        candidate that is not a direct inclusion (for example a nested member) without a trace,
+        so an answer could present the subset as the whole review list. Report what was left out.
+        """
+        wanted = {'needs_review': 'needs_review_copybooks', 'proven_unused': 'unused_copybooks_proven'}
+        filtered = {p.get('field') for p in args.get('where', []) if isinstance(p, dict)} & set(wanted)
+        if not filtered:
+            return None
+        gaps = {}
+        for program in dict.fromkeys(args.get('programs', [])):
+            try:
+                review = self.load(program, 'architecture.unused_copybooks.json').get('content', {})
+                included = {str(row.get('copybook', '')).upper() for row in self.rows(program, 'copybooks')}
+            except (ToolError, OSError, ValueError):
+                continue
+            for flag in sorted(filtered):
+                names = review.get(wanted[flag])
+                if not isinstance(names, list):
+                    continue
+                missing = sorted({str(name).upper() for name in names} - included)
+                if missing:
+                    gaps.setdefault(program, {})[flag] = {
+                        'review_artifact_total': len(names),
+                        'direct_inclusions_matched': len(names) - len(missing),
+                        'not_direct_inclusions': missing}
+        return gaps or None
 
     def empty_filter_diagnostics(self, args):
         """Say whether the filters or the data emptied a query result.
@@ -1200,6 +1235,10 @@ class EvidenceTools:
                            if tool == 'query' and not rows and args.get('where') else None)
             if diagnostics:
                 summary['filter_diagnostics'] = diagnostics
+            review_gaps = (self.review_candidates_without_inclusion(args)
+                           if tool == 'query' and table == 'copybooks' else None)
+            if review_gaps:
+                summary['review_candidates_without_inclusion'] = review_gaps
             result = {'result_id': rid, 'unit': unit, 'relation': relation,
                     'offset': offset, 'evidence_scope': summary['evidence_scope'],
                     'total_matches': len(rows), 'returned': len(shown),
@@ -1219,6 +1258,8 @@ class EvidenceTools:
                 result['jcl_coverage'] = summary['jcl_coverage']
             if diagnostics:
                 result['filter_diagnostics'] = diagnostics
+            if review_gaps:
+                result['review_candidates_without_inclusion'] = review_gaps
             if tool == 'query' and table == 'jcl_steps':
                 result['detail_tool'] = ('Pass a step row evidence_id to jcl_details for EXEC text, PARM, '
                                          'all DDs, or the same-job execution inventory.')

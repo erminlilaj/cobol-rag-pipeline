@@ -1080,7 +1080,7 @@ def collection_contracts(tools, ids):
     result_ids = {tools.evidence[i].get('result_id') for i in ids if i in tools.evidence}
     return [{key: row[key] for key in ('result_id', 'recipe', 'unit', 'total_matches',
                 'offset', 'returned', 'complete', 'programs', 'relation', 'evidence_scope', 'jcl_coverage',
-                'filter_diagnostics') if key in row}
+                'filter_diagnostics', 'review_candidates_without_inclusion') if key in row}
             for row in tools.evidence.values()
             if row.get('_artifact') == 'verified_collection_operation'
             and row.get('result_id') in result_ids]
@@ -1191,6 +1191,35 @@ def misspecified_filter_errors(cited_rows, answer):
     return errors
 
 
+UNLISTED_REVIEW_CANDIDATES = 'Review candidates that are not direct inclusions are omitted'
+
+
+def unlisted_review_candidate_errors(cited_rows, answer):
+    """Reject a review-flag answer that silently shows only the direct-inclusion subset.
+
+    A copybooks query filtered by needs_review/proven_unused can only show copybooks the
+    program includes itself, while the review artifact flags more (nested members). The
+    executor reports the ones left out; the answer must name them, so a subset is never
+    presented as the whole review list. Structural: it compares identifiers, not wording.
+    """
+    errors = []
+    text = answer.upper()
+    for row in cited_rows:
+        if row.get('_artifact') != 'verified_collection_operation':
+            continue
+        for program, flags in (row.get('review_candidates_without_inclusion') or {}).items():
+            for flag, gap in flags.items():
+                names = [name for name in gap.get('not_direct_inclusions', []) if isinstance(name, str)]
+                unnamed = [name for name in names if name not in text]
+                if unnamed:
+                    errors.append(f"{UNLISTED_REVIEW_CANDIDATES}: the review artifact for {program} flags "
+                                  f"{gap.get('review_artifact_total')} copybooks ({flag}), but this query shows only "
+                                  f"{gap.get('direct_inclusions_matched')} direct inclusions. Also list "
+                                  f"{', '.join(unnamed[:10])}{', ...' if len(unnamed) > 10 else ''} "
+                                  '(the quality tool returns the full review list), then answer again.')
+    return errors
+
+
 def answer_checks(question, candidate, tools, requirements, request=None):
     from cobol_rag.query_plan import QueryPlan, parse_response_contract, validate_plan_answer
     answer = str(candidate.get('answer') or '').strip()
@@ -1240,6 +1269,7 @@ def answer_checks(question, candidate, tools, requirements, request=None):
     cited_rows = [tools.evidence[i] for i in ids]
     cited_rows += [member for row in list(cited_rows) for member in row.get('member_rows', [])]
     reasons.extend(misspecified_filter_errors(cited_rows, cleaned))
+    reasons.extend(unlisted_review_candidate_errors(cited_rows, cleaned))
     if request and 'storage_effects' in request.get('analysis_checks', []) and candidate.get('status') == 'complete':
         exact_accesses = [row for row in cited_rows if row.get('_artifact') == 'verified_collection_operation'
                          and row.get('recipe', {}).get('args', {}).get('table') == 'variable_access']

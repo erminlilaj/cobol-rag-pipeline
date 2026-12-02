@@ -12,7 +12,7 @@ from typing import Any, List, Optional
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -58,6 +58,33 @@ _CHAT_SESSION_TTL_SECONDS = 2 * 60 * 60
 _SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _chat_sessions: "OrderedDict[str, tuple[float, ChatSession]]" = OrderedDict()
 _chat_sessions_lock = threading.RLock()
+
+# A long answer can finish after the browser stopped waiting for its HTTP response, and the
+# worker keeps running regardless. Keep each finished answer briefly, by (conversation,
+# request id), so the browser can fetch it instead of losing it. Bounded in count and age.
+_MAX_CHAT_RESULTS = 16
+_CHAT_RESULT_TTL_SECONDS = 2 * 60 * 60
+_chat_results: "OrderedDict[tuple[str, str], tuple[float, dict]]" = OrderedDict()
+_chat_results_lock = threading.Lock()
+
+
+def _remember_chat_result(owner: str, request_id: str, payload: dict) -> None:
+    with _chat_results_lock:
+        now = time.monotonic()
+        for key, (stored_at, _) in list(_chat_results.items()):
+            if now - stored_at >= _CHAT_RESULT_TTL_SECONDS:
+                del _chat_results[key]
+        _chat_results[(owner, request_id)] = (now, payload)
+        while len(_chat_results) > _MAX_CHAT_RESULTS:
+            _chat_results.popitem(last=False)
+
+
+def _recall_chat_result(owner: str, request_id: str) -> dict | None:
+    with _chat_results_lock:
+        stored = _chat_results.get((owner, request_id))
+        if stored is None or time.monotonic() - stored[0] >= _CHAT_RESULT_TTL_SECONDS:
+            return None
+        return stored[1]
 
 
 def _normalize_session_id(session_id: str | None) -> str | None:
@@ -166,7 +193,7 @@ def chat(req: ChatRequest, request: Request) -> Any:
             }
             for s in answer.sources
         ]
-        return {
+        payload = {
             "answer": answer.answer,
             "sources": sources,
             "route": answer.route,
@@ -189,6 +216,9 @@ def chat(req: ChatRequest, request: Request) -> Any:
                 "memory_enabled": session.config.investigation.enabled and session.config.investigation.memory_enabled,
             },
         }
+        if owner and request_id:
+            _remember_chat_result(owner, request_id, payload)
+        return payload
     except QueryError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except progress.ProgressConflict as error:
@@ -203,6 +233,26 @@ def chat_progress(request_id: str, request: Request, after: int = 0) -> Any:
     if result is None:
         raise HTTPException(status_code=404, detail='Activity is not available for this conversation.')
     return result
+
+
+@app.get('/api/chat/result/{request_id}')
+def chat_result(request_id: str, request: Request) -> Any:
+    """Return an answer the browser never received, or say whether it is still being produced.
+
+    200 with the same body /api/chat returns; 202 while the request is running (or just
+    finished); 404 when nothing is known for this conversation and request ID, or it failed.
+    """
+    owner = _request_session_id(request)
+    request_id = _normalize_session_id(request_id)
+    if owner and request_id:
+        result = _recall_chat_result(owner, request_id)
+        if result is not None:
+            return result
+        run = progress.snapshot(owner, request_id, 1 << 62)
+        if run is not None and run['status'] != 'error':
+            return JSONResponse(status_code=202, content={'status': run['status']})
+    raise HTTPException(status_code=404, detail='No answer is available for this request.')
+
 
 @app.post("/api/chat/cancel")
 def chat_cancel(request: Request) -> Any:

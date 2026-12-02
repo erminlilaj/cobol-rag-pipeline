@@ -663,6 +663,35 @@ function setRunning(isRunning) {
     sendButton.disabled = isRunning;
 }
 
+// A long answer can finish after the browser has stopped waiting for its HTTP response while
+// the server keeps working. Ask the server for the finished answer by its request id.
+const RECOVERY_POLL_MS = 3000;
+const RECOVERY_MAX_WAIT_MS = 20 * 60 * 1000;
+
+async function recoverAnswer(requestId, signal) {
+    const deadline = Date.now() + RECOVERY_MAX_WAIT_MS;
+    let finishedPolls = 0;
+    while (!signal.aborted && Date.now() < deadline) {
+        try {
+            const result = await apiFetch(`/api/chat/result/${encodeURIComponent(requestId)}`, { signal });
+            if (result && typeof result.answer === 'string') return result;
+            // 202: still running, or finished a moment ago. Give a finished request a few polls to appear.
+            finishedPolls = result?.status === 'finished' ? finishedPolls + 1 : 0;
+            if (finishedPolls > 3) return null;
+        } catch (error) {
+            if (error.name === 'AbortError') throw error;
+            if (error.name !== 'RagConnectionError') return null;  // 404: nothing is recoverable
+            // The server is still unreachable: keep trying until the deadline.
+        }
+        await new Promise(resolve => {
+            const timer = setTimeout(resolve, RECOVERY_POLL_MS);
+            signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+        });
+    }
+    if (signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    return null;
+}
+
 async function askOne(text) {
     appendMessage('user', text);
     const requestId = newConversationId();
@@ -672,12 +701,20 @@ async function askOne(text) {
 
     runningRequest = new AbortController();
     try {
-        const data = await apiFetch('/api/chat', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message: text, request_id: requestId }),
-            signal: runningRequest.signal,
-        });
+        let data;
+        try {
+            data = await apiFetch('/api/chat', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ message: text, request_id: requestId }),
+                signal: runningRequest.signal,
+            });
+        } catch (error) {
+            if (error.name !== 'RagConnectionError') throw error;
+            // The browser lost the response, not necessarily the answer.
+            data = await recoverAnswer(requestId, runningRequest.signal);
+            if (!data) throw error;
+        }
         observeConversationContext(data.session_context);
         if (data.execution_mode === 'cancelled') {
             appendMessage('assistant', 'Stopped. This answer was discarded and is not part of the chat memory.');

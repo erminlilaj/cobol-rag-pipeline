@@ -36,8 +36,10 @@ function page() {
     const requests = [];
     const messages = [];
     const progressRequests = [];
+    const resultRequests = [];
     const context = vm.createContext({
         AbortController, console, ChatExport: require('../ui/chat-export.js'),
+        resultHandler: () => Promise.reject(new Error('No answer is available for this request.')),
         document: {getElementById: id => elements.get(id), addEventListener() {}, createElement: element},
         window: {localStorage: {getItem: () => 'test-session'}, addEventListener() {}},
         messages,
@@ -51,9 +53,13 @@ function page() {
                 progressRequests.push(url);
                 return Promise.resolve(context.progressResponse);
             }
+            if (url.startsWith('/api/chat/result/')) {
+                resultRequests.push(url);
+                return context.resultHandler(url, options);
+            }
             if (url !== '/api/chat') return Promise.resolve({});
             return new Promise((resolve, reject) => {
-                requests.push({message: JSON.parse(options.body).message, resolve});
+                requests.push({message: JSON.parse(options.body).message, resolve, reject});
                 options.signal.addEventListener('abort', () => {
                     reject(Object.assign(new Error('aborted'), {name: 'AbortError'}));
                 }, {once: true});
@@ -67,8 +73,10 @@ function page() {
         createWaitingExperience = () => ({element: {remove() {}}, destroy() {}});
         appendMessage = (role, text) => messages.push([role, text]);
     `, context);
-    return {get: id => elements.get(id), requests, messages, timers, progressRequests,
+    return {get: id => elements.get(id), requests, messages, timers, progressRequests, resultRequests,
             setProgress: value => { context.progressResponse = value; },
+            setResults: handler => { context.resultHandler = handler; },
+            fireTimers: () => [...timers.values()].forEach(fire => fire()),
             activity: () => vm.runInContext("originalWaitingExperience('test-request')", context),
             stop: () => vm.runInContext('stopChat()', context),
             send: () => vm.runInContext('sendMessage()', context),
@@ -308,4 +316,63 @@ test('batch added during a normal chat shares its queue; Stop discards remaining
     assert.equal(requests.length, 2);
     assert.equal(get('queue-bar').hidden, true);
     assert.ok(messages.some(([, text]) => text === '1 queued question cancelled.'));
+});
+
+const connectionError = () => Object.assign(new Error('The browser could not reach the RAG API.'), {name: 'RagConnectionError'});
+
+test('a dropped connection recovers the finished answer instead of reporting an error', async () => {
+    const chat = page();
+    const replies = [{status: 'running'}, {answer: 'Recovered answer', sources: [], execution_mode: 'investigation'}];
+    chat.setResults(() => Promise.resolve(replies.shift()));
+    chat.get('chat-input').value = 'A long question';
+    const sending = chat.send();
+    chat.requests[0].reject(connectionError());
+    await tick();
+    assert.equal(chat.resultRequests.length, 1);
+    assert.match(chat.resultRequests[0], /^\/api\/chat\/result\/[^/]+$/);
+    chat.fireTimers();
+    await sending;
+    assert.equal(chat.resultRequests.length, 2);
+    assert.ok(chat.messages.some(([, text]) => text === 'Recovered answer'));
+    assert.ok(!chat.messages.some(([, text]) => /Connection error/.test(text)));
+});
+
+test('when the server has no answer for the request the original connection error is shown', async () => {
+    const chat = page();
+    chat.get('chat-input').value = 'A question';
+    const sending = chat.send();
+    chat.requests[0].reject(connectionError());
+    await sending;
+    assert.equal(chat.resultRequests.length, 1);
+    assert.ok(chat.messages.some(([, text]) => /Connection error/.test(text)));
+});
+
+test('Stop ends the recovery wait and discards the answer', async () => {
+    const chat = page();
+    chat.setResults(() => Promise.reject(connectionError()));
+    chat.get('chat-input').value = 'A question';
+    const sending = chat.send();
+    chat.requests[0].reject(connectionError());
+    await tick();
+    chat.stop();
+    await sending;
+    assert.ok(chat.messages.some(([, text]) => /Stopped/.test(text)));
+    assert.ok(!chat.messages.some(([, text]) => /Connection error/.test(text)));
+});
+
+test('a request reported finished that never yields an answer is given up after a few polls', async () => {
+    const chat = page();
+    chat.setResults(() => Promise.resolve({status: 'finished'}));
+    chat.get('chat-input').value = 'A question';
+    const sending = chat.send();
+    chat.requests[0].reject(connectionError());
+    let done = false;
+    sending.then(() => { done = true; });
+    for (let round = 0; round < 12 && !done; round += 1) {
+        await tick();
+        chat.fireTimers();
+    }
+    await sending;
+    assert.ok(chat.resultRequests.length >= 4 && chat.resultRequests.length <= 6, String(chat.resultRequests.length));
+    assert.ok(chat.messages.some(([, text]) => /Connection error/.test(text)));
 });

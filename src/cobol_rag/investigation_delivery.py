@@ -91,6 +91,9 @@ def render_collection(selection, output, *, count_only=False):
             return f'No members on the requested page{scope}. There are {total} matching {unit}. [{eid}]'
         noun = 'recorded JCL job steps' if table == 'jcl_steps' else 'linked JCL jobs' if table == 'jcl_jobs' else unit
         answer = f'No {noun} matched the requested scope{scope}. [{eid}]'
+        for note in (row.get('filter_diagnostics') or {}).get('unmatched_filters', []):
+            answer += (f" The {note['field']} value {note['value']!r} matched no row exactly; "
+                       f"similar recorded values: {', '.join(note['similar_values'])}.")
         for coverage in row.get('jcl_coverage', []):
             program, known, linked = coverage['program'], coverage.get('known_jobs'), coverage.get('linked_steps')
             if known is None:

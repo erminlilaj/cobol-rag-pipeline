@@ -125,6 +125,23 @@ METRIC_DEFINITIONS = {
 }
 
 
+def _words(value):
+    return {word for word in re.split(r'[^A-Za-z0-9]+', str(value).casefold()) if word}
+
+
+def similar_recorded_values(value, recorded, limit=5):
+    """Recorded spellings that contain the requested name as a whole word, or the reverse.
+
+    A step requested as PDHADR00 matches a recorded PDADDRE1.PDHADR00; a prefix such as
+    PD1 does not match PD1AC, because only whole words count.
+    """
+    wanted = str(value).casefold()
+    if not wanted:
+        return []
+    return sorted(item for item in recorded
+                  if item.casefold() != wanted and (wanted in _words(item) or item.casefold() in _words(wanted)))[:limit]
+
+
 def compact(value, depth=0):
     """Explicit previews; full evidence stays available through inspect."""
     if isinstance(value, str):
@@ -737,6 +754,44 @@ class EvidenceTools:
                 'rows': [{'evidence_id': self.register(r), **r} for r in selected[:20]]}
         return result
 
+    def empty_filter_diagnostics(self, args):
+        """Say whether the filters or the data emptied a query result.
+
+        An empty filtered result is exact for the filters as written, but it is
+        not evidence that the requested item is absent: a bare name never matches
+        a qualified recorded one. Report how many unfiltered rows each filter
+        matches alone, and recorded values that spell the same item differently.
+        These are recorded facts, never a guess about the user's intent.
+        """
+        try:
+            base, _ = self.evaluate({'tool': 'query', 'args': {**args, 'where': []}})
+        except ToolError:
+            return None
+        if not base:
+            return {'unfiltered_total': 0,
+                    'conclusion': 'No rows are recorded for this table in this scope, '
+                                  'so the filters did not cause the empty result.'}
+        checks, unmatched = [], []
+        for predicate in args.get('where', []):
+            key, op, wanted = predicate.get('field', ''), predicate.get('op', 'eq'), predicate.get('value')
+            try:
+                matching = sum(1 for row in base if match(row, predicate))
+            except ToolError:
+                matching = None
+            checks.append({'field': key, 'op': op, 'value': wanted, 'matching_rows': matching})
+            if matching != 0 or op not in {'eq', 'in', 'contains'}:
+                continue
+            recorded = {str(value) for value in (field(row, key) for row in base)
+                        if isinstance(value, (str, int)) and not isinstance(value, bool)}
+            for requested in (wanted if isinstance(wanted, list) else [wanted]):
+                similar = similar_recorded_values(requested, recorded)
+                if similar:
+                    unmatched.append({'field': key, 'value': requested, 'similar_values': similar})
+        return {'unfiltered_total': len(base), 'filters': checks, 'unmatched_filters': unmatched,
+                'conclusion': 'Zero rows reflect these filters over the recorded rows. A filter with '
+                              'matching_rows=0 matched no recorded value; compare similar_values before '
+                              'concluding the item is absent.'}
+
     def data_dependencies(self, args):
         """Bounded may-dependency paths from co-recorded reads and writes.
 
@@ -1136,6 +1191,10 @@ class EvidenceTools:
                     summary['jcl_coverage'].append({'program': program,
                         'known_jobs': len(jobs) if isinstance(jobs, list) else None,
                         'linked_steps': len(steps) if isinstance(steps, list) else None})
+            diagnostics = (self.empty_filter_diagnostics(args)
+                           if tool == 'query' and not rows and args.get('where') else None)
+            if diagnostics:
+                summary['filter_diagnostics'] = diagnostics
             result = {'result_id': rid, 'unit': unit, 'relation': relation,
                     'offset': offset, 'evidence_scope': summary['evidence_scope'],
                     'total_matches': len(rows), 'returned': len(shown),
@@ -1153,6 +1212,8 @@ class EvidenceTools:
                 result['limitations'] = summary['limitations']
             if 'jcl_coverage' in summary:
                 result['jcl_coverage'] = summary['jcl_coverage']
+            if diagnostics:
+                result['filter_diagnostics'] = diagnostics
             if tool == 'query' and table == 'jcl_steps':
                 result['detail_tool'] = ('Pass a step row evidence_id to jcl_details for EXEC text, PARM, '
                                          'all DDs, or the same-job execution inventory.')

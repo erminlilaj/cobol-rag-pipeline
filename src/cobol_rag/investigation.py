@@ -1040,7 +1040,8 @@ def collection_contracts(tools, ids):
     """Keep executed predicates and counts out of lossy prose previews."""
     result_ids = {tools.evidence[i].get('result_id') for i in ids if i in tools.evidence}
     return [{key: row[key] for key in ('result_id', 'recipe', 'unit', 'total_matches',
-                'offset', 'returned', 'complete', 'programs', 'relation', 'evidence_scope', 'jcl_coverage') if key in row}
+                'offset', 'returned', 'complete', 'programs', 'relation', 'evidence_scope', 'jcl_coverage',
+                'filter_diagnostics') if key in row}
             for row in tools.evidence.values()
             if row.get('_artifact') == 'verified_collection_operation'
             and row.get('result_id') in result_ids]
@@ -1125,6 +1126,32 @@ def missing_collection_members(bundle, answer):
     return sorted(name for name in names if name.upper() not in tokens)
 
 
+MISSPECIFIED_FILTER = 'Empty result may reflect a mis-specified filter'
+
+
+def misspecified_filter_errors(cited_rows, answer):
+    """Reject an absence claim resting on a filter that matched no recorded spelling.
+
+    The executor reports, for an empty filtered collection, recorded values that
+    spell a filtered name differently (a bare step name versus its qualified
+    form). Such an empty result is exact for the filters as written but is not
+    evidence of absence, so the answer must either name those values or the
+    model must query again. Structural, not linguistic: it never parses wording.
+    """
+    errors = []
+    for row in cited_rows:
+        if row.get('_artifact') != 'verified_collection_operation' or row.get('total_matches') != 0:
+            continue
+        for note in (row.get('filter_diagnostics') or {}).get('unmatched_filters', []):
+            similar = [value for value in note.get('similar_values', []) if isinstance(value, str)]
+            if similar and not any(value.upper() in answer.upper() for value in similar):
+                errors.append(f"{MISSPECIFIED_FILTER}: {note.get('field')}={note.get('value')!r} matched no recorded "
+                              f"value exactly, but recorded values {similar} contain that name. Query again with "
+                              'a recorded value or without that filter, or name those values in the answer, '
+                              'before concluding the item is absent.')
+    return errors
+
+
 def answer_checks(question, candidate, tools, requirements, request=None):
     from cobol_rag.query_plan import QueryPlan, parse_response_contract, validate_plan_answer
     answer = str(candidate.get('answer') or '').strip()
@@ -1173,6 +1200,7 @@ def answer_checks(question, candidate, tools, requirements, request=None):
         reasons.append('corpus_entity_answer_requires_evidence')
     cited_rows = [tools.evidence[i] for i in ids]
     cited_rows += [member for row in list(cited_rows) for member in row.get('member_rows', [])]
+    reasons.extend(misspecified_filter_errors(cited_rows, cleaned))
     if request and 'storage_effects' in request.get('analysis_checks', []) and candidate.get('status') == 'complete':
         exact_accesses = [row for row in cited_rows if row.get('_artifact') == 'verified_collection_operation'
                          and row.get('recipe', {}).get('args', {}).get('table') == 'variable_access']
@@ -1779,7 +1807,7 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
                     elif not tools.evidence and any(e in errors for e in ('unknown_evidence_reference', 'program_claim_without_evidence', 'corpus_entity_answer_requires_evidence')):
                         must_retrieve = True
                     elif any(e.startswith(('Multiple input collections', 'Requested collection is incomplete',
-                                           'Source outlines are navigation only')) for e in errors):
+                                           'Source outlines are navigation only', MISSPECIFIED_FILTER)) for e in errors):
                         must_retrieve = True
                     elif any(e.startswith(('Whole-job claims require', 'JCL exec requires',
                                            'JCL parm requires', 'JCL dds requires', 'JCL sysout requires')) for e in errors):

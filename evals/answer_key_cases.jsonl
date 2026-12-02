@@ -1,0 +1,12 @@
+{"id":"calls-pdcbvc","question":"Which external program targets does PDCBVC invoke? List every target.","oracle":"call_targets","args":{"programs":["PDCBVC"]}}
+{"id":"shared-call-targets","question":"Which external program targets are invoked by both PDB305 and PDCBVC? Give the invocation type for each shared target.","oracle":"shared_call_targets","args":{"programs":["PDB305","PDCBVC"]}}
+{"id":"exclusive-call-targets","question":"Which external program targets does PDCBVC invoke that PDB305 does not? Cite the evidence for the difference.","oracle":"exclusive_call_targets","args":{"programs":["PDCBVC","PDB305"]}}
+{"id":"callers-pd1er","question":"Which analyzed COBOL programs directly invoke PD1ER? Give up to five distinct programs.","oracle":"callers_of","args":{"target":"PD1ER","limit":5}}
+{"id":"shared-copybooks","question":"Which copybooks are included by both PDB305 and PDCBVC? List the shared copybooks and cite the evidence from both programs.","oracle":"shared_copybooks","args":{"programs":["PDB305","PDCBVC"]}}
+{"id":"first-three-copybooks","question":"List the first three recorded copybook names in PDB305 in alphabetical order. Cite the inventory used.","oracle":"first_copybooks","args":{"program":"PDB305","count":3}}
+{"id":"source-member-count","question":"How many recorded source members does PDB305 have, including its main COBOL member and recorded copybook members?","oracle":"source_member_count","args":{"program":"PDB305"}}
+{"id":"review-copybooks","question":"Which PDB305 copybooks are flagged for unused-copybook review? Explain what the analysis establishes and what remains uncertain.","oracle":"needs_review_copybooks","args":{"program":"PDB305"}}
+{"id":"absent-program","question":"Does the analyzed program registry contain NO-SUCH-PROGRAM-93741? Cite the registry.","oracle":"registry_absent","args":{"name":"NO-SUCH-PROGRAM-93741"}}
+{"id":"jcl-job-step-pdacqmis","question":"Which JCL job and step execute PDACQMIS? Cite the JCL source.","oracle":"jcl_job_and_step","args":{"program":"PDACQMIS"}}
+{"id":"jcl-job-step-pd1er","question":"Which analyzed JCL job steps execute PD1ER? Cite the matching records or explain what is missing.","oracle":"jcl_job_and_step","args":{"program":"PD1ER"}}
+{"id":"jcl-dd-pdsm101","question":"Which dataset is assigned to DD PDSM101 in step PDHADR00 of job PDADDRE1? Cite the DD statement or state what evidence is missing.","oracle":"jcl_dd_dataset","args":{"program":"PDHADR00","ddname":"PDSM101","job":"PDADDRE1","step":"PDHADR00"}}

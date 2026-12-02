@@ -123,4 +123,59 @@ def resolve_targets(calls, source_rows):
             'target': target, 'variable': variable, 'assignment_source': sites,
             'call_source': {'source_file': filename, 'line': line, 'statement': call['statement']},
             'limitation': 'Static call-site target, not proof the callee implementation is analyzed.'}
+    for call in result:
+        if call.get('target_kind') == 'unresolved_variable':
+            _resolve_value_constant(call, source_rows)
     return result
+
+
+DECLARATION = re.compile(r"^(?:01|77)\s+([A-Z0-9][A-Z0-9-]*)\s+PIC(?:TURE)?\s+(?:IS\s+)?X(?:\(\d+\))?"
+                         r"\s+VALUE\s+(?:IS\s+)?(['\"])([A-Z0-9_$#@-]+)\2\s*\.$", re.I)
+QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+
+
+def _resolve_value_constant(call, source_rows):
+    """CALL name where name is a standalone 01/77 item with a VALUE literal that is never mentioned
+    again except as a CALL operand. Anything else (MOVE, USING, REDEFINES, group member,
+    a row needing a parser) leaves the call unresolved."""
+    variable = call.get('target_variable')
+    filename, line = call.get('source_file'), call.get('line_start')
+    if not variable or type(line) is not int:
+        return
+    if not filename:  # real call records carry no source_file: take the one file with this CALL on this line
+        files = {r.get('source_file') for r in source_rows if r.get('line') == line
+                 and r.get('paragraph') == call.get('paragraph')
+                 and re.match(r'^CALL\s+' + re.escape(variable) + r'(?=\s|\.|$)', _code(r) or '', re.I)}
+        if len(files) != 1 or None in files:
+            return
+        filename = files.pop()
+    word =re.compile(r'(?<![A-Z0-9-])' + re.escape(variable) + r'(?![A-Z0-9-])', re.I)
+    declarations, call_rows = [], []
+    for row in source_rows:
+        code = _code(row)
+        if code is None:
+            if word.search(str(row.get('text') or row.get('normalized') or '')):
+                return  # a continuation/debug row mentions the name and cannot be read safely
+            continue
+        mention = QUOTED.sub("''", code)
+        if not word.search(mention):
+            continue
+        declared = DECLARATION.match(code)
+        if declared and declared.group(1).upper() == variable and row.get('source_file') == filename:
+            declarations.append((row, declared.group(3).upper()))
+        elif re.match(r'^CALL\s+' + re.escape(variable) + r'(?=\s|\.|$)', code, re.I):
+            call_rows.append(row)
+        else:
+            return
+    if len(declarations) != 1 or not any(r.get('line') == line and r.get('source_file') == filename
+                                         for r in call_rows):
+        return
+    row, target = declarations[0]
+    call.update(target=target, target_kind='resolved_variable')
+    call['source_artifacts'] = ['architecture.call_parameters.json', 'program.source_lines.jsonl']
+    call['target_resolution'] = {'status': 'resolved', 'method': 'value_clause_constant',
+        'target': target, 'variable': variable,
+        'declaration_source': [{'source_file': filename, 'line': row['line'], 'text': row.get('text')}],
+        'call_source': {'source_file': filename, 'line': line, 'statement': call['statement']},
+        'limitation': 'The item has a VALUE literal and is never assigned, redefined or passed elsewhere in the '
+                      'analyzed source. Static call-site target, not proof the callee implementation is analyzed.'}

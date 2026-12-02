@@ -31,7 +31,7 @@ class PathConfig:
 @dataclass(frozen=True)
 class LlmConfig:
     provider: str = "ollama"
-    model: str = "granite4.2:8b"
+    model: str = "qwen3.6:35b"
     base_url: str = "http://localhost:11434"
     context_window: int = 4096
     request_timeout: int = 300

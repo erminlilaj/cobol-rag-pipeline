@@ -170,7 +170,7 @@ elif [[ -f ".venv/bin/activate" ]]; then
 fi
 
 if [[ "$PULL_MODELS" -eq 1 ]]; then
-  ollama pull granite4.2:8b
+  ollama pull "${COBOL_RAG_LLM_MODEL:-qwen3.6:35b}"
   ollama pull mxbai-embed-large:latest
 fi
 

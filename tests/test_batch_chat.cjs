@@ -386,6 +386,9 @@ test('opt-in live thinking is shown as plain text, appended by offset and labell
     const block = content.children.find(child => child.className === 'activity-thinking');
     assert.equal(block.hidden, false);
     assert.match(block.children[0].textContent, /unverified/i);
+    const note = content.children.find(child => child.className === 'activity-note');
+    assert.match(note.textContent, /live thinking/);
+    assert.doesNotMatch(note.textContent, /not private model reasoning/);
     const body = block.children[1];
     assert.equal(body.textContent, 'Checking the calls of <b>DEMO</b>.');
     assert.equal(body.innerHTML, undefined);
@@ -404,5 +407,7 @@ test('without thinking the block stays hidden', async () => {
     await tick();
     const block = activity.element.children[1].children.find(child => child.className === 'activity-thinking');
     assert.equal(block.hidden, true);
+    const note = activity.element.children[1].children.find(child => child.className === 'activity-note');
+    assert.match(note.textContent, /not private model reasoning/);
     activity.destroy();
 });

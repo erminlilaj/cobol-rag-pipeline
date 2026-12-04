@@ -607,7 +607,9 @@ function createWaitingExperience(requestId) {
                 failures = 0;
                 if (data.truncated) {
                     truncated = true;
-                    note.textContent = 'Earlier events were omitted; showing recent recorded activity, not private model reasoning. Indexed source views are distinguished from original-file reads.';
+                    note.textContent = 'Earlier events were omitted; showing recent recorded activity'
+                        + (thinking.hidden ? ', not private model reasoning' : ' and the model\'s live thinking')
+                        + '. Indexed source views are distinguished from original-file reads.';
                 }
                 for (const event of data.events || []) {
                     if (event.sequence > cursor) { show(event); cursor = event.sequence; }
@@ -619,6 +621,8 @@ function createWaitingExperience(requestId) {
                     const text = (thought.truncated ? '…' : '') + String(thought.text || '');
                     thinkingBody.textContent = (thinkingBody.textContent + text).slice(-MAX_THINKING_CHARS);
                     thoughtCursor = thought.total;
+                    if (thinking.hidden) note.textContent = 'Recorded actions, source lookups and validation, plus the model\'s live '
+                        + 'thinking below (unverified; the answer is checked separately).';
                     thinking.hidden = false;
                     if (follow) thinkingBody.scrollTop = thinkingBody.scrollHeight;
                 }

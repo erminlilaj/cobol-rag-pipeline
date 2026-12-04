@@ -40,7 +40,7 @@ def test_unknown_program_error_points_at_a_citable_lookup_and_stays_short(corpus
 
 def test_describe_of_an_unknown_name_registers_citable_evidence_of_absence(corpus):
     result = corpus.execute('describe', dict(identifier='NO-SUCH-PROGRAM-93741'))
-    assert result['returned'] == 0
+    assert result['returned'] == 1          # the registry row (was 0: "no rows returned" on 4 Dec)
     lookup = corpus.evidence[result['lookup_evidence_id']]
     assert lookup['_artifact'] == 'verified_entity_lookup' and lookup['matched_roles'] == 0
     candidate = dict(answer='NO-SUCH-PROGRAM-93741 is not in the analyzed corpus registry. '
@@ -65,3 +65,48 @@ def test_loop_reaches_a_verified_negative_answer_after_the_refusal(corpus):
     assert any(step.get('status') == 'error' and 'not in the analyzed program registry' in step.get('error', '')
                for step in result['trace'])
     assert [step.get('tool') for step in result['trace'] if step.get('status') == 'ok'] == ['describe']
+
+
+# Mac mini, 4 Dec: describe(NO-SUCH-PROGRAM-93741) showed "no rows returned"; the "not found"
+# record existed only as a separate lookup_evidence_id, the model cited an unknown ID, repeated
+# the lookup and the run ended without a verified answer. The registry fact is now a row.
+
+def test_describe_of_an_unregistered_name_returns_a_citable_registry_row(corpus):
+    result = corpus.execute('describe', dict(identifier='NO-SUCH-PROGRAM-93741'))
+    row = result['rows'][0]
+    assert row['evidence_id'] == result['lookup_evidence_id']
+    assert row['in_analyzed_registry'] is False and row['analyzed_program_count'] == 120
+    assert 'NO-SUCH-PROGRAM-93741 is not in the analyzed program registry' in row['statement']
+    assert row['matched_roles'] == 0
+    assert 'programs' not in row                       # never the whole corpus list in a row
+    candidate = dict(answer='No. NO-SUCH-PROGRAM-93741 is not in the analyzed program registry '
+                            f'of 120 programs. [{row["evidence_id"]}]',
+                     mode='technical', status='complete', evidence_ids=[row['evidence_id']])
+    assert answer_checks('Does the analyzed program registry contain NO-SUCH-PROGRAM-93741? Cite the registry.',
+                         candidate, corpus, [], dict(output='other', scope='corpus')) == []
+
+
+def test_many_analysis_gaps_do_not_crowd_the_registry_row_out_of_the_model_view(corpus, monkeypatch):
+    from cobol_rag.investigation import tool_view
+
+    def broken(self, program, table):
+        raise ToolError(f'Analysis unavailable for {program} ({table}).')
+
+    monkeypatch.setattr(EvidenceTools, 'rows', broken)
+    result = corpus.execute('describe', dict(identifier='NO-SUCH-PROGRAM-93741'))
+    assert result['analysis_gap_count'] == 600 and len(result['analysis_gaps']) <= 10
+    view = tool_view(result, 10000)
+    assert view['rows'][0]['evidence_id'] == result['lookup_evidence_id']
+    assert view['rows'][0]['in_analyzed_registry'] is False
+
+
+def test_a_called_but_unanalyzed_name_returns_its_roles_and_a_citable_registry_fact(corpus, monkeypatch):
+    def rows(self, program, table):
+        return [dict(name='PXRSEMAF', target='PXRSEMAF', caller=program, program=program)] if (
+            table == 'calls' and program == 'PROG001') else []
+
+    monkeypatch.setattr(EvidenceTools, 'rows', rows)
+    result = corpus.execute('describe', dict(identifier='PXRSEMAF'))
+    assert [r['program'] for r in result['rows']] == ['PROG001']          # roles only, no extra row
+    lookup = corpus.evidence[result['lookup_evidence_id']]
+    assert lookup['in_analyzed_registry'] is False and lookup['matched_roles'] == 1

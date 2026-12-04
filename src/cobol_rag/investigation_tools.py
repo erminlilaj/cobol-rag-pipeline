@@ -1093,11 +1093,24 @@ class EvidenceTools:
                         if table == 'paragraphs':
                             paragraphs.append(self.execute('source', {'program': program,
                                 'source_file': row['source_file'], 'paragraph': row['name']}))
+            # The registry fact is a row with its own evidence ID, so "is X analyzed?" has
+            # citable evidence even when no role matches. Never put the program list in it.
+            count = len(self.programs)
             lookup = {'_artifact': 'verified_entity_lookup', 'identifier': identifier,
-                      'programs': programs, 'matched_roles': len(matches), 'analysis_gaps': gaps,
-                      'scope': 'Recorded roles, not proof of an available program implementation.'}
-            return {'rows': matches, 'returned': len(matches), 'lookup_evidence_id': self.register(lookup),
-                    'analysis_gaps': gaps, 'paragraph_contexts': paragraphs,
+                      'in_analyzed_registry': False, 'analyzed_program_count': count,
+                      'statement': f'{identifier} is not in the analyzed program registry of {count} programs. '
+                                   f'Recorded roles of this name in the searched programs: {len(matches)}.',
+                      'searched_program_count': len(programs), 'matched_roles': len(matches),
+                      'analysis_gap_count': len(gaps), 'analysis_gaps': gaps[:10],
+                      'scope': 'Registry membership and recorded roles, not proof of an available program implementation.'}
+            if args.get('programs'):
+                lookup['programs'] = programs
+            lookup_id = self.register(lookup)
+            # With no matching role the registry fact is the whole answer: return it as a row.
+            rows = matches or [{'evidence_id': lookup_id, **lookup}]
+            return {'rows': rows, 'returned': len(rows),
+                    'lookup_evidence_id': lookup_id, 'analysis_gap_count': len(gaps),
+                    'analysis_gaps': gaps[:10], 'paragraph_contexts': paragraphs,
                     'limitation': 'Recorded entity roles only. A called program is not necessarily analyzed; its implementation cannot be inferred from its interface.'}
         if tool == 'quality':
             reports = []

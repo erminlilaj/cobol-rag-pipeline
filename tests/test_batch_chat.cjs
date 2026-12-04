@@ -376,3 +376,33 @@ test('a request reported finished that never yields an answer is given up after 
     assert.ok(chat.resultRequests.length >= 4 && chat.resultRequests.length <= 6, String(chat.resultRequests.length));
     assert.ok(chat.messages.some(([, text]) => /Connection error/.test(text)));
 });
+
+test('opt-in live thinking is shown as plain text, appended by offset and labelled unverified', async () => {
+    const chat = page();
+    chat.setProgress({events: [], thought: {text: 'Checking the calls of <b>DEMO</b>.', total: 33, truncated: false}});
+    const activity = chat.activity();
+    await tick();
+    const content = activity.element.children[1];
+    const block = content.children.find(child => child.className === 'activity-thinking');
+    assert.equal(block.hidden, false);
+    assert.match(block.children[0].textContent, /unverified/i);
+    const body = block.children[1];
+    assert.equal(body.textContent, 'Checking the calls of <b>DEMO</b>.');
+    assert.equal(body.innerHTML, undefined);
+    chat.setProgress({events: [], thought: {text: ' Now the copybooks.', total: 52, truncated: false}});
+    chat.fireTimers();
+    await tick();
+    assert.match(chat.progressRequests.at(-1), /after=0&thought_after=33$/);
+    assert.equal(body.textContent, 'Checking the calls of <b>DEMO</b>. Now the copybooks.');
+    activity.destroy();
+});
+
+test('without thinking the block stays hidden', async () => {
+    const chat = page();
+    chat.setProgress({events: []});
+    const activity = chat.activity();
+    await tick();
+    const block = activity.element.children[1].children.find(child => child.className === 'activity-thinking');
+    assert.equal(block.hidden, true);
+    activity.destroy();
+});

@@ -38,6 +38,8 @@ class LlmConfig:
     temperature: float = 0.1
     max_output_tokens: int = 256
     thinking: bool = False
+    # Opt-in: stream the model's thinking to the UI while it works (investigation calls).
+    stream_thinking: bool = False
 
 
 @dataclass(frozen=True)
@@ -152,6 +154,8 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
     _set_nested(result, ("llm", "base_url"), os.getenv("COBOL_RAG_LLM_BASE_URL"))
     if thinking := os.getenv("COBOL_RAG_LLM_THINKING"):
         _set_nested(result, ("llm", "thinking"), thinking.strip().lower() in {"1", "true", "yes", "on"})
+    if stream := os.getenv("COBOL_RAG_STREAM_THINKING"):
+        _set_nested(result, ("llm", "stream_thinking"), stream.strip().lower() in {"1", "true", "yes", "on"})
     _set_nested(result, ("embedding", "model"), os.getenv("COBOL_RAG_EMBEDDING_MODEL"))
     _set_nested(result, ("embedding", "base_url"), os.getenv("COBOL_RAG_EMBEDDING_BASE_URL"))
 

@@ -13,7 +13,7 @@ import re
 import time
 
 from cobol_rag.investigation_tools import EvidenceTools, ToolError, EntityTypeMismatch, TABLES, compact, digest
-from cobol_rag.progress import emit as emit_progress
+from cobol_rag.progress import emit as emit_progress, think as stream_thought
 
 
 from cobol_rag.investigation_protocol import decision_schema, tool_help, TOOL_SCHEMAS, TABLE_INFO, REQUEST, TOOL_BATCH_LIMIT, normalize_optional_nulls
@@ -536,6 +536,10 @@ def normalize_decision(decision, tools):
     return decision
 
 
+# Extra output tokens for the thinking trace when COBOL_RAG_STREAM_THINKING is on.
+THINKING_HEADROOM_TOKENS = 4096
+
+
 class Budget:
     """One question's model-call, time, context, and token-usage accounting."""
     def __init__(self, config, italian=False):
@@ -549,6 +553,28 @@ class Budget:
         self.maximum = config.investigation.max_model_calls + (3 if italian else 0) + self.recovery_reserve + self.synthesis_reserve
         self.output_reserve = 2 if italian else 0
         self.deadline = time.monotonic() + config.investigation.timeout_seconds
+
+    def _stream_with_thinking(self, model, messages, phase):
+        """Forward thinking deltas to the live channel; return the final chunk (full reply,
+        stop reason, token counts). Stops at the investigation deadline like a timeout would."""
+        stream_thought(f'\n\n— model call {self.calls} · {phase} —\n')
+        last = None
+        stream = model.stream_chat(messages, format='json')
+        try:
+            for chunk in stream:
+                if time.monotonic() > self.deadline:
+                    raise ToolError('Investigation budget exhausted while the model was still generating.')
+                delta = (getattr(chunk, 'additional_kwargs', None) or {}).get('thinking_delta')
+                if delta:
+                    stream_thought(delta)
+                last = chunk
+        finally:
+            close = getattr(stream, 'close', None)
+            if close:
+                close()
+        if last is None:
+            raise ToolError('The model returned an empty stream.')
+        return last
 
     def call(self, system, payload, output_schema=None, reserve=0, phase='decision'):
         from llama_index.core.llms import ChatMessage
@@ -584,9 +610,17 @@ class Budget:
                 output_tokens = 900
             else:
                 output_tokens = 4096 if detailed else 2048
-            model = build_llm(config, json_mode=True, max_output_tokens=output_tokens, temperature=0.0)
-            response = model.chat([ChatMessage(role='system', content=system), ChatMessage(role='user', content=user)],
-                                  format='json')
+            messages = [ChatMessage(role='system', content=system), ChatMessage(role='user', content=user)]
+            if self.config.llm.stream_thinking:
+                # Opt-in live thinking: the trace shares the output cap, so it gets its own
+                # headroom and the reply keeps the same room as without thinking.
+                config = replace(config, llm=replace(config.llm, thinking=True))
+                output_tokens += THINKING_HEADROOM_TOKENS
+                model = build_llm(config, json_mode=True, max_output_tokens=output_tokens, temperature=0.0)
+                response = self._stream_with_thinking(model, messages, phase)
+            else:
+                model = build_llm(config, json_mode=True, max_output_tokens=output_tokens, temperature=0.0)
+                response = model.chat(messages, format='json')
         except Exception as error:
             event.update(status='transport_or_model_error', error_type=type(error).__name__)
             emit_progress('model_error', 'Model request failed.', phase=phase, call=self.calls)

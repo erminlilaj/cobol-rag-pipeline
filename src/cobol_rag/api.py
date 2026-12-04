@@ -226,10 +226,10 @@ def chat(req: ChatRequest, request: Request) -> Any:
 
 
 @app.get('/api/chat/progress/{request_id}')
-def chat_progress(request_id: str, request: Request, after: int = 0) -> Any:
+def chat_progress(request_id: str, request: Request, after: int = 0, thought_after: int = 0) -> Any:
     owner = _request_session_id(request)
     request_id = _normalize_session_id(request_id)
-    result = progress.snapshot(owner, request_id, max(0, after)) if owner else None
+    result = progress.snapshot(owner, request_id, max(0, after), max(0, thought_after)) if owner else None
     if result is None:
         raise HTTPException(status_code=404, detail='Activity is not available for this conversation.')
     return result

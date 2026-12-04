@@ -546,9 +546,20 @@ function createWaitingExperience(requestId) {
     const stats = document.createElement('div');
     stats.className = 'activity-stats';
     stats.textContent = 'Observed: 0 files read · 0 tool calls · 0 model calls';
-    content.append(header, note, state, purpose, target, modelWait, stats, list);
+    // Opt-in (COBOL_RAG_STREAM_THINKING): the model's own thinking, streamed live. Plain text only.
+    const thinking = document.createElement('div');
+    thinking.className = 'activity-thinking';
+    thinking.hidden = true;
+    const thinkingTitle = document.createElement('p');
+    thinkingTitle.className = 'activity-thinking-title';
+    thinkingTitle.textContent = 'Model thinking · live, unverified (the answer is checked separately)';
+    const thinkingBody = document.createElement('pre');
+    thinkingBody.className = 'activity-thinking-body';
+    thinking.append(thinkingTitle, thinkingBody);
+    content.append(header, note, state, purpose, target, modelWait, thinking, stats, list);
     element.append(avatar, content);
-    let destroyed = false, cursor = 0, timer = null, controller = null, inFlight = null;
+    let destroyed = false, cursor = 0, thoughtCursor = 0, timer = null, controller = null, inFlight = null;
+    const MAX_THINKING_CHARS = 20000;
     let failures = 0;
     const events = [];
     const files = new Set();
@@ -590,8 +601,8 @@ function createWaitingExperience(requestId) {
         const timeout = setTimeout(() => controller?.abort(), 5000);
         inFlight = (async () => {
             try {
-                const data = await apiFetch('/api/chat/progress/' + encodeURIComponent(requestId) + '?after=' + cursor,
-                    {signal: controller.signal});
+                const data = await apiFetch('/api/chat/progress/' + encodeURIComponent(requestId) + '?after=' + cursor
+                    + '&thought_after=' + thoughtCursor, {signal: controller.signal});
                 if (destroyed) return;
                 failures = 0;
                 if (data.truncated) {
@@ -600,6 +611,16 @@ function createWaitingExperience(requestId) {
                 }
                 for (const event of data.events || []) {
                     if (event.sequence > cursor) { show(event); cursor = event.sequence; }
+                }
+                const thought = data.thought;
+                if (thought && Number.isInteger(thought.total) && thought.total > thoughtCursor) {
+                    const follow = !Number.isFinite(thinkingBody.clientHeight)
+                        || thinkingBody.scrollHeight - thinkingBody.scrollTop - thinkingBody.clientHeight < 60;
+                    const text = (thought.truncated ? '…' : '') + String(thought.text || '');
+                    thinkingBody.textContent = (thinkingBody.textContent + text).slice(-MAX_THINKING_CHARS);
+                    thoughtCursor = thought.total;
+                    thinking.hidden = false;
+                    if (follow) thinkingBody.scrollTop = thinkingBody.scrollHeight;
                 }
             } catch (error) {
                 if (!destroyed && ++failures >= 3) state.textContent = 'Activity feed temporarily unavailable. The answer request is still running.';

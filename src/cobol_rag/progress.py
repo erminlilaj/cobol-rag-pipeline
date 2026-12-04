@@ -1,4 +1,7 @@
-"""Bounded session-owned activity events, not model reasoning or draft answers."""
+"""Bounded session-owned activity events, not model reasoning or draft answers.
+
+Model thinking is never put into events. When COBOL_RAG_STREAM_THINKING is on, it goes to a
+separate bounded per-run text channel (think/snapshot), visible only to the same conversation."""
 from collections import OrderedDict, deque
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -11,6 +14,7 @@ _runs = OrderedDict()
 MAX_RUNS = 256
 MAX_EVENTS = 200
 TTL = 1800
+MAX_THOUGHT_CHARS = 60_000
 
 
 class ProgressConflict(ValueError):
@@ -41,6 +45,17 @@ def emit(kind, message, **details):
         run['events'].append(dict(sequence=run['sequence'], kind=kind, message=message[:300],
                                   elapsed_ms=round((time.monotonic() - run['started']) * 1000),
                                   details=_bounded(details)))
+        run['updated'] = time.monotonic()
+
+
+def think(text):
+    """Append streamed model thinking to the active run's bounded channel (keeps the tail)."""
+    run = _active.get()
+    if run is None or not text:
+        return
+    with _lock:
+        run['thought'] = (run.get('thought', '') + str(text))[-MAX_THOUGHT_CHARS:]
+        run['thought_total'] = run.get('thought_total', 0) + len(str(text))
         run['updated'] = time.monotonic()
 
 
@@ -105,10 +120,17 @@ def track(owner, request_id):
         _active.reset(token)
 
 
-def snapshot(owner, request_id, after=0):
+def snapshot(owner, request_id, after=0, thought_after=0):
     with _lock:
         run = _runs.get((owner, request_id))
         if run is None or time.monotonic() - run['updated'] > TTL and run['status'] != 'running':
             return None
-        return dict(status=run['status'], events=[dict(event) for event in run['events'] if event['sequence'] > after],
-                    last_sequence=run['sequence'], truncated=bool(run['events'] and after < run['events'][0]['sequence'] - 1))
+        result = dict(status=run['status'], events=[dict(event) for event in run['events'] if event['sequence'] > after],
+                      last_sequence=run['sequence'], truncated=bool(run['events'] and after < run['events'][0]['sequence'] - 1))
+        total = run.get('thought_total', 0)
+        if total:
+            kept = run['thought']
+            first = total - len(kept)                      # offset of the oldest kept character
+            start = max(0, min(int(thought_after), total) - first)
+            result['thought'] = dict(text=kept[start:], total=total, truncated=thought_after < first)
+        return result

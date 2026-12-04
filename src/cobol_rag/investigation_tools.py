@@ -162,6 +162,8 @@ class EvidenceTools:
         self.memory = deepcopy(memory or {'collections': {}, 'last_result_id': None})
         self.memory.setdefault('collections', {})
         self.evidence = {}
+        # Literal search texts of this turn; the source preview keeps their context.
+        self.search_terms = []
         self._ids = {}
         self._cache = {}
         self.group_contexts = []
@@ -1426,6 +1428,8 @@ class EvidenceTools:
             hits = []
             definitions = []
             operations = []
+            if text not in self.search_terms:
+                self.search_terms.append(text)
             for p in programs:
                 source = self.rows(p, 'source')
                 hits.extend(r for r in source if text.casefold() in r.get('text', '').casefold())

@@ -134,12 +134,22 @@ def evidence_progress(tools):
     return frozenset(keys)
 
 
+SEARCH_CONTEXT_BEFORE = 3
+SEARCH_CONTEXT_AFTER = 6
+MAX_SEARCH_ANCHORS = 24
+
+
 def recovery_source_evidence(tools, max_chars=20000):
     """Keep actual facts despite repeated empty lookups rotating observations.
 
     Round-robin across programs avoids one large source window crowding out a
     second program. IDs always refer to registered evidence, never summaries.
     The character cap may leave some registered lines out of this preview.
+
+    Lines around literal search hits come first. On 4 Dec a 12,000-character
+    preview of 578 inspected lines kept the start of the first paragraph read
+    and only 2 of the 19 lines naming the searched accounting items, so the
+    model could not see the code it had found and re-ran the same lookups.
     """
     groups = defaultdict(list)
     indexed = defaultdict(dict)
@@ -161,8 +171,19 @@ def recovery_source_evidence(tools, max_chars=20000):
         if type(entry) is int and entry in member and anchors:
             entries[key].append(range(entry, entry + 8))
             priority[key].extend(range(max(entry, line - 4), line + 13) for line in anchors[:2])
+    terms = [str(term).casefold() for term in getattr(tools, 'search_terms', []) if str(term).strip()]
+    searched = defaultdict(list)
+    if terms:
+        for key, member in indexed.items():
+            hits = [line for line in sorted(member)
+                    if any(term in str(member[line].get('text', '')).casefold() for term in terms)]
+            hits = hits[:MAX_SEARCH_ANCHORS]
+            # Every hit line first, then the context around each one.
+            searched[key] = [hits] + [range(line - SEARCH_CONTEXT_BEFORE, line + SEARCH_CONTEXT_AFTER + 1)
+                                      for line in hits]
     for key, member in indexed.items():
-        order = list(dict.fromkeys([line for span in entries[key] + priority[key] for line in span if line in member] + list(member)))
+        order = list(dict.fromkeys([line for span in searched[key] + entries[key] + priority[key]
+                                    for line in span if line in member] + list(member)))
         groups[key[0]].extend(member[line] for line in order)
     result, size = [], 0
     for index in range(160):

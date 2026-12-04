@@ -2230,6 +2230,17 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
                     if cached and not must_retrieve and not hidden_range:
                         # Do not let a replay push fresher evidence out of the prompt.
                         errors = ['The identical request already succeeded. Use its existing evidence, or request a genuinely different location.']
+                        if not any(o is cached for o in observations[-3:]):
+                            # Only the last three observations are shown. A result
+                            # that rotated out was refused as "already succeeded"
+                            # while the model could no longer see it (4 Dec: the
+                            # same outlines and searches requested twice, then
+                            # stopped for no progress). Show it again; no new
+                            # evidence is registered, so stagnation still counts.
+                            observations.remove(cached)
+                            observations.append(cached)
+                            errors = ['The identical request already succeeded; its earlier result is shown again in '
+                                      'observations. Use it, or request a genuinely different location.']
                         trace.append({'tool': call['tool'], 'status': 'cached', 'result_id': cached['result'].get('result_id')})
                         emit_progress('tool_cached', 'Reusing an existing tool result; no new lookup is being executed.',
                                       tool=call['tool'], scope=call.get('args'), **tool_context(call['tool'], call['args'], cached['result']))

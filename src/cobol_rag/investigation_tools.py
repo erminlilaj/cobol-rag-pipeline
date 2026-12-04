@@ -11,7 +11,7 @@ from pathlib import Path
 from cobol_rag import final_scripts_answers as artifacts
 from cobol_rag.investigation_protocol import TABLE_INFO, validate_tool
 from cobol_rag.call_targets import operand as call_operand, resolve_targets
-from cobol_rag.conversation_memory import reference_context, query_subject
+from cobol_rag.conversation_memory import reference_context, query_subject, prompt_view
 from cobol_rag.progress import emit as emit_progress, file_read
 
 
@@ -902,6 +902,17 @@ class EvidenceTools:
             validate_tool(tool, args)
         except ValueError as error:
             raise ToolError(str(error)) from error
+        if tool == 'query' and args.get('table') == 'calls':
+            # A call target need not be an analyzed program. Naming it as a
+            # searched program failed with a generic registry error, and the
+            # model then dropped the target filter altogether (4 Dec, PXRSEMAF).
+            unknown = [str(p) for p in args.get('programs', []) if str(p).upper() not in self.programs]
+            if unknown:
+                raise ToolError(f'{", ".join(unknown[:5])} is not in the analyzed program registry, so it cannot be '
+                                'searched for call records. For calls, programs lists the analyzed CALLERS to search; '
+                                'a call target need not be analyzed. To find calls to it, keep only the caller in '
+                                'programs and add where target eq that name, or use callers(target=...). To check '
+                                'whether it exists, call describe(identifier).')
         if tool == 'data_dependencies':
             return self.data_dependencies(args)
         if tool == 'jcl_details':
@@ -1475,13 +1486,13 @@ class EvidenceTools:
                 'evidence_scope': 'Evidence IDs expire each turn. Replay a saved result with select or query fresh evidence before citing it.',
                 'unresolved_turn': deepcopy(unresolved),
                 'focus_status': 'Previous successful context; latest request is unresolved.' if unresolved else 'Previous successful context.',
-                'active_subject': {'programs': recipe.get('args', {}).get('programs', []),
+                'active_subject': {'programs': prompt_view({'programs': recipe.get('args', {}).get('programs', [])})['programs'],
                                    'entity_collection': recipe.get('args', {}).get('table'),
                                    'filters': filters,
                                    'unit': TABLE_INFO.get(recipe.get('args', {}).get('table'), ('set members', ''))[0],
                                    'total': active.get('total')},
                 'last_result_id': self.memory.get('last_result_id'),
                 'last_exchange': exchange,
-                'results': {k: {'query': v['recipe'], 'total': v['total'], 'displayed_page': deepcopy(v.get('displayed_page')),
+                'results': {k: {'query': prompt_view(v['recipe']), 'total': v['total'], 'displayed_page': deepcopy(v.get('displayed_page')),
                                'displayed': v['preview'][:5]}
                             for k, v in list(self.memory['collections'].items())[-2:]}}

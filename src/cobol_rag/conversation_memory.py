@@ -1,6 +1,29 @@
 """One evidence-free reference context for optional conversational follow-ups."""
 from copy import deepcopy
 
+# A saved recipe can scope a whole-corpus search (callers lists every analyzed
+# program). Shown verbatim, one such list repeated in each prompt of a
+# conversation added over 15,000 tokens to every later model call. The model
+# only needs to know the scope; replay uses the saved recipe by result_id.
+MAX_PROMPT_PROGRAMS = 20
+
+
+def prompt_view(value):
+    """Copy of a recipe/subject for a prompt, with long program scopes summarized."""
+    if isinstance(value, dict):
+        view = {}
+        for key, item in value.items():
+            if key == 'programs' and isinstance(item, list) and len(item) > MAX_PROMPT_PROGRAMS:
+                view[key] = {'program_count': len(item),
+                             'note': 'Long program scope summarized for the prompt; it is kept in the saved '
+                                     'result. Reuse it by result_id instead of copying a program list.'}
+            else:
+                view[key] = prompt_view(item)
+        return view
+    if isinstance(value, list):
+        return [prompt_view(item) for item in value]
+    return deepcopy(value)
+
 
 def query_subject(recipe):
     """Extract scope and filters without losing nested selections/comparisons."""
@@ -26,12 +49,13 @@ def reference_context(memory):
     exchange = memory.get('last_exchange') or {}
     rid = memory.get('last_result_id')
     saved = memory.get('collections', {}).get(rid) or {}
-    recipe = deepcopy(saved.get('recipe', {}))
+    full_recipe = saved.get('recipe', {})
+    recipe = prompt_view(full_recipe)
     verified = {'status': exchange.get('status', 'unknown'),
                 'question': exchange.get('question'),
                 'resolved_request': deepcopy(exchange.get('resolved_request')),
                 'coverage': deepcopy(exchange.get('coverage', [])),
-                'subject': query_subject(recipe),
+                'subject': prompt_view(query_subject(full_recipe)),
                 'result': {'result_id': rid if saved else None, 'recipe': recipe,
                            'total': saved.get('total'),
                            'displayed_page': deepcopy(saved.get('displayed_page'))}}

@@ -1152,6 +1152,47 @@ def collection_names(bundle):
     return {str(row['name']) for row in rows if row.get('name')}
 
 
+def collection_table(bundle):
+    """Base table of a cited collection, looking through select refinements."""
+    recipe = bundle.get('recipe', {})
+    while recipe.get('tool') == 'select':
+        recipe = recipe.get('args', {}).get('parent', {})
+    return recipe.get('args', {}).get('table')
+
+
+def requested_call_targets(request):
+    """Call targets the user restricted the request to, upper-cased; empty when unrestricted.
+
+    "Which paragraph in PDCBVC calls PXRSEMAF?" can be answered from all of
+    PDCBVC's calls. Calls to other targets are outside the request, so an answer
+    that leaves them out is not an incomplete list.
+    """
+    if not request:
+        return set()
+    relations = [request.get('call_relation'), *(request.get('call_relations') or [])]
+    return {str(target).upper() for relation in relations if isinstance(relation, dict)
+            for target in (relation.get('targets') or []) if isinstance(target, str)}
+
+
+def unknown_evidence_guidance(candidate, tools):
+    """Say which cited IDs are unknown and which exist, so a retry can differ.
+
+    The bare code unknown_evidence_reference gave the model nothing to change,
+    and it resent the same answer until the loop stopped (4 Dec, "How many is that?").
+    """
+    ids = candidate.get('evidence_ids')
+    valid = list(tools.evidence)
+    shown = ', '.join(valid[:40]) + (f', ... ({len(valid)} in total)' if len(valid) > 40 else '')
+    if not isinstance(ids, list):
+        problem = 'evidence_ids must be a JSON list of evidence IDs such as ["E1"]'
+    else:
+        unknown = [str(i)[:40] for i in ids if i not in tools.evidence]
+        problem = 'these evidence_ids were not registered in this turn: ' + ', '.join(unknown[:10])
+    return (f'Unknown evidence reference: {problem}. Valid evidence IDs now: {shown or "none"}. '
+            'result_id values and IDs from earlier turns are not evidence IDs; cite a row evidence_id or '
+            'a collection_evidence_id returned in this turn.')
+
+
 def missing_collection_members(bundle, answer):
     names = collection_names(bundle)
     recipe = bundle.get('recipe', {})
@@ -1447,12 +1488,20 @@ def answer_checks(question, candidate, tools, requirements, request=None):
                         r'\b(?:more|remaining|next|additional)\b', answer, re.I):
                     reasons.append('Large inventory is a partial page: state the exact total, list this page, and say more remain or give the next offset.')
         separate_sections = request and request.get('collection_semantics') in {'sections', 'inventory'}
-        if len({digest(b.get('recipe')) for b in bundles}) > 1 and not rid and request and request.get('collection_semantics') == 'set_comparison':
+        # Several compare results can each be a requested answer set ("shared
+        # and exclusive calls and copybooks" needs six). The check below is for
+        # citing the input collections instead of a comparison of them.
+        comparison_results = bool(bundles) and all(b.get('recipe', {}).get('tool') == 'compare' for b in bundles)
+        if (len({digest(b.get('recipe')) for b in bundles}) > 1 and not rid and not comparison_results
+                and request and request.get('collection_semantics') == 'set_comparison'):
             inputs = list(dict.fromkeys(b['result_id'] for b in bundles))
             reasons.append('Multiple input collections do not define the answer set. Select or compare the requested members and return its result_id; cite other collections only as context. '
                            'For a set comparison call tool="compare" with args={"left_id": "' + inputs[0] + '", "right_id": "' + inputs[1] + '", "field": "name", "operation": "intersection", "limit": 100}. '
                            'Choose intersection, difference, or union according to the request. Use result IDs, not evidence IDs. Then cite the returned collection_evidence_id and return the new result_id.')
-        missing = sorted({name for bundle in bundles for name in missing_collection_members(bundle, answer)}) if len(bundles) == 1 or rid or separate_sections else []
+        targets = requested_call_targets(request)
+        missing = sorted({name for bundle in bundles for name in missing_collection_members(bundle, answer)
+                          if not (targets and collection_table(bundle) == 'calls' and name.upper() not in targets)}
+                         ) if len(bundles) == 1 or rid or separate_sections or comparison_results else []
         if missing:
             reasons.append('Requested list omits returned members: ' + ', '.join(missing[:25]) +
                            '. Check whether the cited result matches the ORIGINAL request. If a subset or set comparison was requested, execute select/compare_groups to produce that result and cite its collection_evidence_id and result_id. Never expand the answer to an unwanted inventory. For a combined multi-program result use compare_groups(result_id, group_by="program", left_value=first program, right_value=second program, field="name", operation="intersection") for shared members, or difference for exclusive members. If the full inventory was requested, include all its members.')
@@ -1904,6 +1953,8 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
                         errors = ['Repeated identical answer failed validation without new evidence.', *errors]
                         candidate = None
                         break
+                    if 'unknown_evidence_reference' in errors:
+                        errors.append(unknown_evidence_guidance(candidate, tools))
                     if request and request.get('scope') in {'general', 'conversational'} and not known_entities:
                         errors.append('Rewrite the reply without optional unsupported corpus claims. A general/social reply does not require retrieval.')
                         must_retrieve = False

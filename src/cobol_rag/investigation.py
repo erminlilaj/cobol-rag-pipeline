@@ -21,7 +21,7 @@ from cobol_rag.conversation_memory import reference_context
 from cobol_rag.investigation_context import prepare_prompt, source_spans, visible_source_addresses
 from cobol_rag.investigation_delivery import exact_collections, render_collection
 from cobol_rag.investigation_recovery import (ExplorationProgress, RetryProgress, evidence_progress, generation_repeated,
-    OUTPUT_TRUNCATED, recovery_source_evidence, outline_followups, source_address, source_row, source_window_already_read, unresolved_source_searches)
+    OUTPUT_TRUNCATED, cited_source_context, recovery_source_evidence, source_preview_chars, outline_followups, source_address, source_row, source_window_already_read, unresolved_source_searches)
 from cobol_rag.activity_context import model_context, tool_context, source_preview
 
 SYSTEM = '''You are a COBOL analysis assistant using read-only evidence tools.
@@ -228,6 +228,11 @@ def parse_model_json(text):
 def tool_view(result, limit=10000):
     """Keep result identity and counts even when row payloads need previews."""
     result = deepcopy(result)
+    if isinstance(result.get('relation'), dict):
+        # callers() searches every analyzed program; its relation listed all of
+        # them (1,062 names, 43,000-character prompts on 4 Dec). Show a bounded
+        # preview with the total; local checks keep the full executor relation.
+        result['relation'] = bounded_review_payload(result['relation'])
     # Source windows must retain continuations, not compact()'s first five rows.
     contexts = result.pop('source_contexts', [])
     if contexts:
@@ -538,6 +543,17 @@ def normalize_decision(decision, tools):
 
 # Extra output tokens for the thinking trace when COBOL_RAG_STREAM_THINKING is on.
 THINKING_HEADROOM_TOKENS = 4096
+# Ollama sends thinking a few characters at a time; this converts the cap.
+CHARS_PER_THINKING_TOKEN = 4
+
+
+class ThinkingCapped(Exception):
+    """Thinking passed the configured cap; the step is asked again without thinking."""
+
+
+def thinking_allowed(llm, phase):
+    phases = llm.thinking_phases
+    return 'all' in phases or phase in phases
 
 
 class Budget:
@@ -556,9 +572,12 @@ class Budget:
 
     def _stream_with_thinking(self, model, messages, phase):
         """Forward thinking deltas to the live channel; return the final chunk (full reply,
-        stop reason, token counts). Stops at the investigation deadline like a timeout would."""
+        stop reason, token counts). Stops at the investigation deadline like a timeout would,
+        and raises ThinkingCapped once thinking passes the configured cap."""
         stream_thought(f'\n\n— model call {self.calls} · {phase} —\n')
         last = None
+        thought = 0
+        cap = max(1, self.config.llm.thinking_token_cap) * CHARS_PER_THINKING_TOKEN
         stream = model.stream_chat(messages, format='json')
         try:
             for chunk in stream:
@@ -567,6 +586,11 @@ class Budget:
                 delta = (getattr(chunk, 'additional_kwargs', None) or {}).get('thinking_delta')
                 if delta:
                     stream_thought(delta)
+                    thought += len(delta)
+                    if thought > cap:
+                        stream_thought(f'\n[thinking stopped at about {self.config.llm.thinking_token_cap} '
+                                       'tokens; this step is answered again without thinking]\n')
+                        raise ThinkingCapped()
                 last = chunk
         finally:
             close = getattr(stream, 'close', None)
@@ -611,14 +635,34 @@ class Budget:
             else:
                 output_tokens = 4096 if detailed else 2048
             messages = [ChatMessage(role='system', content=system), ChatMessage(role='user', content=user)]
-            if self.config.llm.stream_thinking:
+            llm = self.config.llm
+            think = (llm.stream_thinking and thinking_allowed(llm, phase)
+                     and remaining > llm.thinking_min_remaining_seconds)
+            response = None
+            if think:
                 # Opt-in live thinking: the trace shares the output cap, so it gets its own
                 # headroom and the reply keeps the same room as without thinking.
-                config = replace(config, llm=replace(config.llm, thinking=True))
-                output_tokens += THINKING_HEADROOM_TOKENS
-                model = build_llm(config, json_mode=True, max_output_tokens=output_tokens, temperature=0.0)
-                response = self._stream_with_thinking(model, messages, phase)
-            else:
+                thinking_config = replace(config, llm=replace(config.llm, thinking=True))
+                model = build_llm(thinking_config, json_mode=True,
+                                  max_output_tokens=output_tokens + THINKING_HEADROOM_TOKENS, temperature=0.0)
+                try:
+                    response = self._stream_with_thinking(model, messages, phase)
+                    event['thinking'] = 'on'
+                except ThinkingCapped:
+                    event['thinking'] = 'capped'
+                    remaining = self.deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise ToolError('Investigation budget exhausted while the model was still generating.')
+                    config = replace(config, llm=replace(config.llm, request_timeout=max(1, min(remaining, llm.request_timeout))))
+            if response is None:
+                if llm.stream_thinking:
+                    # Live thinking is on, but this step answers directly.
+                    if 'thinking' not in event:
+                        event['thinking'] = 'off'
+                        reason = ('routine step' if not thinking_allowed(llm, phase)
+                                  else 'little time left')
+                        stream_thought(f'\n\n— model call {self.calls} · {phase} · no thinking ({reason}) —\n')
+                    config = replace(config, llm=replace(config.llm, thinking=False))
                 model = build_llm(config, json_mode=True, max_output_tokens=output_tokens, temperature=0.0)
                 response = model.chat(messages, format='json')
         except Exception as error:
@@ -647,7 +691,8 @@ class Budget:
                 # Cut off by the output cap, not malformed by choice: say so, so the next
                 # attempt can be shorter instead of repeating the same overlong text.
                 event['status'] = 'output_truncated'
-                raise OutputTruncated(str(error), output_tokens) from error
+                limit = output_tokens + (THINKING_HEADROOM_TOKENS if event.get('thinking') == 'on' else 0)
+                raise OutputTruncated(str(error), limit) from error
             raise
         if output_schema:
             from jsonschema import validate, ValidationError
@@ -728,6 +773,67 @@ class OutputTruncated(ToolError):
         self.detail, self.output_tokens = detail, output_tokens
 
 
+def question_named_endpoints(payload):
+    """Executed call endpoints that the user's own question names, by direction.
+
+    incoming: target filters of the executed relations; outgoing: their callers.
+    Only names that appear as words in the original or resolved question count.
+    """
+    text = ' '.join(str(part) for part in (payload.get('original_question'), payload.get('question'),
+                                           (payload.get('resolved_request') or {}).get('resolved_question')) if part)
+    words = set(re.findall(r'[A-Z0-9][A-Z0-9_$#@-]*', text.upper()))
+    named = {'incoming': set(), 'outgoing': set()}
+
+    def visit(relation):
+        if not isinstance(relation, dict):
+            return
+        for child in relation.get('inputs') or []:
+            visit(child)
+        for predicate in relation.get('target_filters') or []:
+            if isinstance(predicate, dict) and predicate.get('op') in {'eq', 'in'}:
+                values = predicate.get('value') if isinstance(predicate.get('value'), list) else [predicate.get('value')]
+                named['incoming'].update(str(v).upper() for v in values if str(v).upper() in words)
+        scope = relation.get('caller_scope')
+        # A whole-corpus scope (callers of X) names no particular caller.
+        if isinstance(scope, list) and len(scope) <= 32:
+            named['outgoing'].update(str(p).upper() for p in scope if str(p).upper() in words)
+
+    for contract in payload.get('evidence_contracts') or []:
+        if isinstance(contract, dict):
+            visit(contract.get('relation'))
+    return named
+
+
+def anchor_reviewed_relation(relation, named):
+    """Repair a reviewer relation whose subjects the question never names.
+
+    On 4 Dec "Which programs call PD1ER?" was reviewed as incoming with targets
+    set to the three callers found, so the direction check rejected a correct,
+    approved answer. When none of the reviewer's subjects is named in the
+    question but exactly one executed endpoint of that direction is, use it.
+    Returns (relation, replaced_subjects or None).
+    """
+    if not isinstance(relation, dict):
+        return relation, None
+    direction = relation.get('direction')
+    role = {'incoming': 'targets', 'outgoing': 'callers'}.get(direction)
+    subjects = relation.get(role) if role else None
+    expected = named.get(direction, set()) if role else set()
+    if not isinstance(subjects, list) or not subjects or len(expected) != 1:
+        return relation, None
+    if {str(s).upper() for s in subjects} & expected:
+        return relation, None
+    anchored = {**relation, role: sorted(expected)}
+    other = 'callers' if role == 'targets' else 'targets'
+    if isinstance(anchored.get(other), list):
+        kept = [name for name in anchored[other] if str(name).upper() not in expected]
+        if kept:
+            anchored[other] = kept
+        else:
+            anchored.pop(other)
+    return anchored, subjects
+
+
 def review_answer(budget, instructions, payload, trace):
     """Validate the review envelope and repair it once within the same budget."""
     from jsonschema import Draft202012Validator
@@ -795,6 +901,7 @@ def review_answer(budget, instructions, payload, trace):
         contract['anyOf'] = [{'required': ['requested_call_relation']},
                              {'required': ['requested_call_relations']}]
     validator = Draft202012Validator(contract)
+    named_endpoints = question_named_endpoints(payload)
     # Keep exact executor contracts for local checks, but do not send thousands
     # of identical corpus-scope names in every reviewer envelope.
     payload = bounded_review_payload(payload)
@@ -807,6 +914,10 @@ def review_answer(budget, instructions, payload, trace):
             'establishes': 'No matching edges in these exact scopes. Every projection of these edges (including parameters, COMMAREA, lengths and locations) is empty. Those attributes are not missing evidence: there are no matching calls to attach them to.',
             'does_not_establish': 'Absence outside the searched scope, or absence of calls in the reverse direction.'}
     instructions += '\nReturn every required response_schema field. The schema describes your REVIEW, not an answer or tool decision. On rejection identify repair=answer (facts already available), evidence (missing/wrong evidence), or request (wrong resolved intent). For request repair provide corrected_request preserving the original user meaning. Independently map the original request onto caller -> target: outgoing requires callers, incoming requires targets. The optional target field is for outgoing restrictions only; omit it for incoming.'
+    if payload.get('cited_source_context', {}).get('rows'):
+        instructions += ('\ncited_source_context holds the registered source lines around each cited line, '
+                         'with their evidence IDs. Use it with source_context to check enclosing conditions '
+                         'and effects of cited statements.')
     instructions += ('\nAn exact empty JCL dataset/unknowns query supports no matching '
                      'assignments within that scope; do not require DD details of nonexistent '
                      'steps. Check jcl_coverage to distinguish no linked steps from linked steps '
@@ -903,6 +1014,22 @@ def review_answer(budget, instructions, payload, trace):
                     for role in ('callers', 'targets'):
                         if role != subject and relation.get(role) == []:
                             relation.pop(role)
+            checks = review.get('source_claim_checks') if isinstance(review, dict) else None
+            if semantic_checks and isinstance(checks, list):
+                # A check category nobody requested made the whole review invalid
+                # (4 Dec: storage_effects beside condition_scope cost a 120 s
+                # re-review and the deadline). Drop the category, never the
+                # verdict: an unsupported claim still rejects the answer.
+                extra = [c for c in checks if isinstance(c, dict) and c.get('check') not in semantic_checks]
+                if extra:
+                    review = {**review, 'source_claim_checks': [c for c in checks if not any(c is e for e in extra)]}
+                    unsupported = [str(c.get('reason') or c.get('claim') or 'Unsupported claim.')
+                                   for c in extra if c.get('supported') is False]
+                    if unsupported and isinstance(review.get('issues'), list):
+                        review = {**review, 'passed': False, 'issues': [*review['issues'], *unsupported]}
+                        review.setdefault('repair', 'answer')
+                    trace.append({'reviewer_extra_checks_dropped': sorted({str(c.get('check')) for c in extra}),
+                                  'unsupported_kept_as_issues': len(unsupported)})
             errors = [e.message for e in validator.iter_errors(review)]
             if not errors and semantic_checks:
                 covered = {check['check'] for check in review.get('source_claim_checks', [])}
@@ -918,6 +1045,11 @@ def review_answer(budget, instructions, payload, trace):
         trace.append({'review_response': review, 'review_protocol_errors': errors,
                       'duration_ms': round((time.monotonic() - review_started) * 1000, 2)})
         if not errors and not (attempt == 0 and empty_relations and review.get('passed') is False):
+            anchored, replaced = anchor_reviewed_relation(review.get('requested_call_relation'), named_endpoints)
+            if replaced is not None:
+                trace.append({'reviewer_relation_anchored': {'direction': anchored.get('direction'),
+                                                             'reviewer_subjects': replaced}})
+                review = {**review, 'requested_call_relation': anchored}
             return review
         if not errors:
             request = {**request, 'previous_review': review,
@@ -1269,16 +1401,33 @@ def misspecified_filter_errors(cited_rows, answer):
 UNLISTED_REVIEW_CANDIDATES = 'Review candidates that are not direct inclusions are omitted'
 
 
-def unlisted_review_candidate_errors(cited_rows, answer):
+NUMBER_WORDS = {word: value for value, word in enumerate(
+    'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen '
+    'sixteen seventeen eighteen nineteen twenty'.split())}
+
+
+def stated_numbers(answer):
+    """Integers written in the answer, as digits or as words up to twenty."""
+    numbers = {int(value.replace(',', '')) for value in re.findall(r'(?<![\w.])\d{1,3}(?:,\d{3})*(?![\w])', answer)}
+    numbers.update(NUMBER_WORDS[word] for word in re.findall(r'[a-z]+', answer.lower()) if word in NUMBER_WORDS)
+    return numbers
+
+
+def unlisted_review_candidate_errors(cited_rows, answer, count_only=False):
     """Reject a review-flag answer that silently shows only the direct-inclusion subset.
 
     A copybooks query filtered by needs_review/proven_unused can only show copybooks the
     program includes itself, while the review artifact flags more (nested members). The
     executor reports the ones left out; the answer must name them, so a subset is never
     presented as the whole review list. Structural: it compares identifiers, not wording.
+
+    For a count ("How many is that?") the answer must give the review artifact's
+    full total, not name every member: on 4 Dec a correct count was rejected
+    twice until the model listed the names.
     """
     errors = []
     text = answer.upper()
+    numbers = stated_numbers(answer) if count_only else set()
     for row in cited_rows:
         if row.get('_artifact') != 'verified_collection_operation':
             continue
@@ -1286,6 +1435,15 @@ def unlisted_review_candidate_errors(cited_rows, answer):
             for flag, gap in flags.items():
                 names = [name for name in gap.get('not_direct_inclusions', []) if isinstance(name, str)]
                 unnamed = [name for name in names if name not in text]
+                total = gap.get('review_artifact_total')
+                if count_only and unnamed and isinstance(total, int):
+                    if total not in numbers:
+                        errors.append(f"{UNLISTED_REVIEW_CANDIDATES}: the review artifact for {program} flags "
+                                      f"{total} copybooks ({flag}); this query shows only "
+                                      f"{gap.get('direct_inclusions_matched')} direct inclusions. For this count, "
+                                      f"state the full total {total} and that {len(names)} of them are not direct "
+                                      'inclusions, citing the quality tool result.')
+                    continue
                 if unnamed:
                     errors.append(f"{UNLISTED_REVIEW_CANDIDATES}: the review artifact for {program} flags "
                                   f"{gap.get('review_artifact_total')} copybooks ({flag}), but this query shows only "
@@ -1344,7 +1502,8 @@ def answer_checks(question, candidate, tools, requirements, request=None):
     cited_rows = [tools.evidence[i] for i in ids]
     cited_rows += [member for row in list(cited_rows) for member in row.get('member_rows', [])]
     reasons.extend(misspecified_filter_errors(cited_rows, cleaned))
-    reasons.extend(unlisted_review_candidate_errors(cited_rows, cleaned))
+    count_only = bool((request and request.get('output') == 'count') or candidate.get('collection_output') == 'count')
+    reasons.extend(unlisted_review_candidate_errors(cited_rows, cleaned, count_only=count_only))
     if request and 'storage_effects' in request.get('analysis_checks', []) and candidate.get('status') == 'complete':
         exact_accesses = [row for row in cited_rows if row.get('_artifact') == 'verified_collection_operation'
                          and row.get('recipe', {}).get('args', {}).get('table') == 'variable_access']
@@ -1714,8 +1873,10 @@ def synthesize_partial(question, request, requirements, tools, observations, err
                'requirements': requirements or [question], 'feedback': errors,
                'observations': deepcopy(observations[-3:]),
                'available_results': result_directory(tools),
-               'retained_source_evidence': recovery_source_evidence(tools, max_chars=min(20000, max(2048,
-                   max(budget.config.investigation.context_window, budget.config.llm.context_window) // 2)))}
+               'retained_source_evidence': recovery_source_evidence(tools, max_chars=source_preview_chars(
+                   max(budget.config.investigation.context_window, budget.config.llm.context_window),
+                   min(20000, max(2048, max(budget.config.investigation.context_window,
+                                            budget.config.llm.context_window) // 2)), 48000))}
     try:
         window = max(budget.config.investigation.context_window, budget.config.llm.context_window)
         if focused:
@@ -1768,7 +1929,9 @@ def synthesize_partial(question, request, requirements, tools, observations, err
              'resolved_request': request, 'requirements': requirements,
              'evidence': tool_view({'rows': rows}, budget.config.investigation.preview_chars),
              'evidence_contracts': contracts, 'verified_collections': collection_contracts(tools, ids),
-             'source_context': review_context(tools, entities)}, trace)
+             'source_context': review_context(tools, entities),
+             'cited_source_context': cited_source_context(tools, ids, source_preview_chars(
+                 max(budget.config.investigation.context_window, budget.config.llm.context_window), 6000, 24000))}, trace)
         failures = call_review_errors(review, contracts)
         if request and request.get('call_relation'):
             failures += call_review_errors({'requested_call_relation': request['call_relation']}, contracts)
@@ -1848,8 +2011,10 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
                    'resolved_request': request,
                    'recent_conversation': '' if request else (conversation_history or '')[-2500:],
                    'observations': deepcopy(observations[-3:]), 'feedback': errors,
-                   'retained_source_evidence': recovery_source_evidence(tools, max_chars=min(12000, max(2048,
-                       max(config.investigation.context_window, config.llm.context_window) // 2))) if len(observations) > 3 else {},
+                   'retained_source_evidence': recovery_source_evidence(tools, max_chars=source_preview_chars(
+                       max(config.investigation.context_window, config.llm.context_window),
+                       min(12000, max(2048, max(config.investigation.context_window, config.llm.context_window) // 2)),
+                       32000)) if len(observations) > 3 else {},
                    'available_results': result_directory(tools),
                    'remaining_model_calls': core_limit - budget.calls,
                    'instruction': 'Finalize now; no further tools.' if budget.calls >= core_limit - 2 else ''}
@@ -2073,6 +2238,9 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
                          'evidence_contracts': contracts, 'known_entity_roles': known_entities[:30],
                          'verified_collections': collection_contracts(tools, decision.get('evidence_ids', [])),
                          'source_context': review_context(tools, known_entities),
+                         'cited_source_context': cited_source_context(tools, decision.get('evidence_ids', []),
+                             source_preview_chars(max(config.investigation.context_window, config.llm.context_window),
+                                                  6000, 24000)),
                          'paragraph_context': paragraph_context[:20], 'paragraph_flow': paragraph_flow,
                          'execution_contracts': [dict(program=p, paragraph=name,
                              operations=tools.paragraph_operations(p, name),

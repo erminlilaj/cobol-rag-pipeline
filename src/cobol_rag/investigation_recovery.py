@@ -134,6 +134,53 @@ def evidence_progress(tools):
     return frozenset(keys)
 
 
+LARGE_CONTEXT_TOKENS = 32768
+
+
+def source_preview_chars(context_window, small_cap, large_cap):
+    """Characters of source one prompt may show.
+
+    With a 32k-token context the prompts used about 12k tokens while the
+    source the model needed was cut to 10,000 characters (4 Dec: about 100 of
+    578 inspected lines, and the reviewer saw 14,900 characters in all).
+    Large contexts get the larger cap; smaller ones keep their limits.
+    """
+    return large_cap if context_window >= LARGE_CONTEXT_TOKENS else small_cap
+
+
+def cited_source_context(tools, ids, max_chars, radius=6):
+    """Registered source lines around each cited source line, for the reviewer.
+
+    The reviewer judges claims against the lines an answer cites; the lines
+    just before and after (the enclosing IF, the next MOVE) decide whether a
+    condition or effect is stated correctly. Only already-registered evidence
+    is shown, with its original evidence IDs.
+    """
+    by_member = defaultdict(dict)
+    for eid, row in tools.evidence.items():
+        if source_row(row):
+            by_member[(row.get('program'), row.get('source_file'))].setdefault(row['line'], (eid, row))
+    wanted = []
+    for eid in ids:
+        row = tools.evidence.get(eid)
+        if not row or not source_row(row):
+            continue
+        member = by_member[(row.get('program'), row.get('source_file'))]
+        wanted.extend(((row.get('program'), row.get('source_file')), line)
+                      for line in range(row['line'] - radius, row['line'] + radius + 1) if line in member)
+    rows, size = [], 0
+    for key, line in dict.fromkeys(wanted):
+        eid, row = by_member[key][line]
+        item = {'evidence_id': eid, **{field: row[field] for field in
+                ('program', 'source_file', 'line', 'paragraph', 'text', 'is_comment') if field in row}}
+        cost = len(json.dumps(item, ensure_ascii=False))
+        if size + cost > max_chars:
+            return {'rows': rows, 'truncated': True}
+        rows.append(item)
+        size += cost
+    return {'rows': rows, 'truncated': False}
+
+
 SEARCH_CONTEXT_BEFORE = 3
 SEARCH_CONTEXT_AFTER = 6
 MAX_SEARCH_ANCHORS = 24
@@ -186,7 +233,10 @@ def recovery_source_evidence(tools, max_chars=20000):
                                     for line in span if line in member] + list(member)))
         groups[key[0]].extend(member[line] for line in order)
     result, size = [], 0
-    for index in range(160):
+    # At most this many lines per program; a larger character budget may show
+    # more (a fixed 160 kept 164 of 578 lines even with 48,000 characters).
+    per_program = max(160, max_chars // 120)
+    for index in range(per_program):
         for rows in groups.values():
             if index >= len(rows):
                 continue
@@ -197,7 +247,7 @@ def recovery_source_evidence(tools, max_chars=20000):
                         'limitation': 'Selected inspected source lines, not complete program coverage.'}
             result.append(row)
             size += cost
-    return {'rows': result, 'truncated': any(len(rows) > 160 for rows in groups.values()),
+    return {'rows': result, 'truncated': any(len(rows) > per_program for rows in groups.values()),
             'limitation': 'Inspected source only; missing programs or lines remain unverified.'}
 
 

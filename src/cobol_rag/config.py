@@ -40,6 +40,19 @@ class LlmConfig:
     thinking: bool = False
     # Opt-in: stream the model's thinking to the UI while it works (investigation calls).
     stream_thinking: bool = False
+    # With stream_thinking, only these investigation steps think. Rewriting the
+    # question (resolution), reviewing, and repairing a tool call are routine
+    # JSON tasks: on 4 Dec they spent 44 s and 41 s per call mostly thinking.
+    # "all" in COBOL_RAG_THINKING_PHASES restores thinking everywhere.
+    thinking_phases: tuple = ('decision', 'final_synthesis', 'answer_repair', 'evidence_recovery',
+                              'partial_synthesis', 'focused_partial_synthesis')
+    # Thinking longer than this (about tokens) is stopped and the same step is
+    # asked again without thinking. Six calls on 4 Dec thought until the
+    # 6,144-token output limit (about 105 s each) and returned nothing.
+    thinking_token_cap: int = 2500
+    # Below this many seconds left, steps answer without thinking so the
+    # answer and its review can still finish before the deadline.
+    thinking_min_remaining_seconds: int = 150
 
 
 @dataclass(frozen=True)
@@ -156,6 +169,11 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
         _set_nested(result, ("llm", "thinking"), thinking.strip().lower() in {"1", "true", "yes", "on"})
     if stream := os.getenv("COBOL_RAG_STREAM_THINKING"):
         _set_nested(result, ("llm", "stream_thinking"), stream.strip().lower() in {"1", "true", "yes", "on"})
+    if phases := os.getenv("COBOL_RAG_THINKING_PHASES"):
+        names = tuple(name.strip() for name in phases.split(",") if name.strip())
+        _set_nested(result, ("llm", "thinking_phases"), names)
+    if cap := os.getenv("COBOL_RAG_THINKING_TOKEN_CAP"):
+        _set_nested(result, ("llm", "thinking_token_cap"), int(cap))
     _set_nested(result, ("embedding", "model"), os.getenv("COBOL_RAG_EMBEDDING_MODEL"))
     _set_nested(result, ("embedding", "base_url"), os.getenv("COBOL_RAG_EMBEDDING_BASE_URL"))
 

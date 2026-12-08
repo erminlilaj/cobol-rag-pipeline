@@ -2,7 +2,7 @@
 import json
 from itertools import groupby
 
-from cobol_rag.investigation_recovery import recovery_source_evidence, source_address, source_row
+from cobol_rag.investigation_recovery import recovery_source_evidence, source_address, source_preview_chars, source_row
 
 
 def pack_observations(payload, instructions, context_window):
@@ -40,7 +40,8 @@ def compact_source_packet(payload, tools, context_window):
     # Prefer the same bounded context used for review recovery: paragraph entry
     # branches and contiguous windows around actual search hits. Full rows and
     # original tool results remain available through the executor and debug.
-    selected = recovery_source_evidence(tools, max_chars=min(10000, max(3500, context_window // 2)))
+    selected = recovery_source_evidence(tools, max_chars=source_preview_chars(
+        context_window, min(10000, max(3500, context_window // 2)), 32000))
     if not selected['rows']:
         return payload
     focused = set()

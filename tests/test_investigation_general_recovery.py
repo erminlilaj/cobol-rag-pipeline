@@ -361,7 +361,8 @@ def test_investigation_can_cite_a_line_omitted_from_a_wide_read(evidence, monkey
     from cobol_rag.investigation_context import visible_source_addresses
 
     corpus = [dict(program='A', source_file='A.CBL', paragraph='RULE', line=line,
-                   text='MOVE 987 TO AMOUNT.' if line == 140 else 'CONTINUE')
+                   # Long lines: 150 of them must overflow the 32k-context source window.
+                   text='MOVE 987 TO AMOUNT.' if line == 140 else 'DISPLAY ' + 'X' * 240)
               for line in range(1, 151)]
     monkeypatch.setattr(EvidenceTools, 'rows', lambda self, program, table: corpus if table == 'source' else [])
     monkeypatch.setattr(EvidenceTools, 'mentioned_entities', lambda *args: [])

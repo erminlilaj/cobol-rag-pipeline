@@ -57,11 +57,14 @@ def _turn(number, metadata):
         'tokens_in': usage.get('input_tokens'), 'tokens_out': usage.get('output_tokens'),
         'evidence': len(evidence), 'cited': sum(1 for item in evidence if item.get('cited') is True),
         'memory': ('on (revision %s)' % session.get('revision')) if memory is True else 'off' if memory is False else 'unknown',
+        # System-written: commit, thinking and time limits (absent before 14 Dec exports).
+        'runtime_label': runtime.get('label') if isinstance(runtime.get('label'), str) else None,
         'model_calls': [{'call': event.get('call'), 'phase': str(event.get('phase')), 'status': str(event.get('status')),
                          'seconds': _seconds(event.get('duration_ms')),
                          'tokens_in': (event.get('token_usage') or {}).get('input_tokens'),
                          'tokens_out': (event.get('token_usage') or {}).get('output_tokens'),
-                         'stop': event.get('stop_reason')}
+                         'stop': event.get('stop_reason'),
+                         **({'thinking': str(event['thinking'])} if event.get('thinking') else {})}
                         for event in investigation.get('model_events') or []],
         'tools': [' '.join(str(part) for part in (step['tool'], step.get('status', '?'), step.get('returned'))
                            if part is not None)
@@ -104,6 +107,14 @@ def _number(value):
     return '-' if value is None else ('{:,}'.format(value) if isinstance(value, int) else str(value))
 
 
+def runtime_lines(turns):
+    """Which code and settings answered, once per distinct setup."""
+    groups = {}
+    for t in turns:
+        groups.setdefault(t.get('runtime_label') or 'code unknown (export from before 14 Dec)', []).append(t['question'])
+    return ['Ran on: %s (Q%s)' % (label, ', Q'.join(str(q) for q in questions)) for label, questions in groups.items()]
+
+
 def render(turns, questions=None):
     accepted = sum(1 for t in turns if t['status'] == 'accepted')
     seconds = sum(t['seconds'] or 0 for t in turns)
@@ -111,6 +122,7 @@ def render(turns, questions=None):
     tokens_out = sum(t['tokens_out'] or 0 for t in turns)
     lines = ['%d answers · %d accepted · %d not accepted · %.1f min · tokens in %s / out %s'
              % (len(turns), accepted, len(turns) - accepted, seconds / 60, _number(tokens_in), _number(tokens_out)),
+             *runtime_lines(turns),
              '', '| Q | status | validation | route | seconds | tokens in/out | evidence (cited) | memory |',
              '| --- | --- | --- | --- | --- | --- | --- | --- |']
     for t in turns:
@@ -120,9 +132,10 @@ def render(turns, questions=None):
     for t in turns:
         lines += ['', 'Q%s' % t['question'] + (': ' + questions.get(t['question'], '') if questions else '')]
         for call in t['model_calls']:
-            lines.append('  call %s %s %s %ss in %s out %s stop=%s' % (
+            lines.append('  call %s %s %s %ss in %s out %s stop=%s%s' % (
                 call['call'], call['phase'], call['status'], _number(call['seconds']),
-                _number(call['tokens_in']), _number(call['tokens_out']), call['stop']))
+                _number(call['tokens_in']), _number(call['tokens_out']), call['stop'],
+                ' thinking=' + call['thinking'] if call.get('thinking') else ''))
         if t['tools']:
             lines.append('  tools: ' + '; '.join(t['tools']))
         if t['stopped']:

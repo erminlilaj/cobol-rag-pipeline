@@ -102,7 +102,7 @@
                 source.source_file || source.evidence_path || source.source_path || source.source_id || 'Source'
             )}${source.program ? ` — ${escape(source.program)}` : ''}</li>`).join('');
             const runtime = message.metadata?.runtime;
-            const runtimeText = runtime ? `${runtimeSummary(runtime)}. Model: ${runtime.llm ?? 'unavailable'}; embedding: ${runtime.embedding ?? 'unavailable'}; collection: ${runtime.collection ?? 'unavailable'}; server completed: ${runtime.completed_at ?? 'unavailable'}` : '';
+            const runtimeText = runtime ? `${runtimeSummary(runtime)}. Model: ${runtime.llm ?? 'unavailable'}; embedding: ${runtime.embedding ?? 'unavailable'}; collection: ${runtime.collection ?? 'unavailable'}; server completed: ${runtime.completed_at ?? 'unavailable'}${typeof runtime.label === 'string' ? `; ${runtime.label}` : ''}` : '';
             // Debug-free exports never serialize the metadata object.
             const debug = includeDebug && message.metadata
                 ? debugView(message.metadata.debug || {status: 'available'}, message.metadata.trace_id, message.metadata) : '';

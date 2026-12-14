@@ -134,3 +134,11 @@ test('clean exports never include compact hidden evidence or candidates', () => 
         assert.ok(!html.includes(secret));
     }
 });
+
+test('the export names the code and settings that answered', () => {
+    const label = 'code 973989d · thinking off · large 480+300 s';
+    const withLabel = {...snapshot, messages: [snapshot.messages[0], {...snapshot.messages[1],
+        metadata: {...snapshot.messages[1].metadata, runtime: {...snapshot.messages[1].metadata.runtime, label}}}]};
+    assert.ok(render({...withLabel, includeDebug: false}).includes(label));
+    assert.ok(!render({...snapshot, includeDebug: false}).includes('code '));      // older answers: no label
+});

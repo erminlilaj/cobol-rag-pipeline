@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from cobol_rag.chat import ChatSession
 from cobol_rag import progress
 from cobol_rag.config import load_config
+from cobol_rag import runtime_info
 from cobol_rag.index import collection_count, open_index
 from cobol_rag.loaders import LoaderError, load_path
 from cobol_rag.observability import (
@@ -159,6 +160,8 @@ def health() -> Any:
         "investigation_profile": settings.investigation.profile,
         "italian_adapter_enabled": settings.investigation.italian_adapter_enabled,
         "memory_enabled": settings.investigation.enabled and settings.investigation.memory_enabled,
+        "version": runtime_info.version_info(),
+        "settings": runtime_info.settings_info(settings),
     }
 
 @app.post("/api/chat")
@@ -193,6 +196,7 @@ def chat(req: ChatRequest, request: Request) -> Any:
             }
             for s in answer.sources
         ]
+        version, settings = runtime_info.version_info(), runtime_info.settings_info(session.config)
         payload = {
             "answer": answer.answer,
             "sources": sources,
@@ -214,6 +218,9 @@ def chat(req: ChatRequest, request: Request) -> Any:
                 "collection": session.config.index.collection,
                 "investigation_enabled": session.config.investigation.enabled,
                 "memory_enabled": session.config.investigation.enabled and session.config.investigation.memory_enabled,
+                "version": version,
+                "settings": settings,
+                "label": runtime_info.label(version, settings),
             },
         }
         if owner and request_id:

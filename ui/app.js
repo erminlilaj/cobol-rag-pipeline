@@ -227,7 +227,11 @@ async function loadHealth() {
     try {
         const data = await apiFetch('/api/health');
         setStatus('online', 'Online');
-        collectionLabel.textContent = `${data.collection} · ${data.embedding}`;
+        const version = data.version || {};
+        const code = version.running_commit ? ` · code ${version.running_commit}` : '';
+        const thinking = data.settings ? (data.settings.live_thinking || data.settings.llm_thinking ? ' · thinking on' : ' · thinking off') : '';
+        const stale = version.restart_needed ? ` · RESTART NEEDED (${version.commit_on_disk} on disk)` : '';
+        collectionLabel.textContent = `${data.collection} · ${data.embedding}${code}${thinking}${stale}`;
     } catch (error) {
         setStatus('offline', 'Offline');
         collectionLabel.textContent = 'API unavailable';
@@ -447,7 +451,8 @@ function appendMessage(role, content, sources = [], metadata = null) {
     if (role === 'assistant' && metadata?.runtime) {
         const metrics = document.createElement('div');
         metrics.className = 'answer-runtime';
-        metrics.textContent = ChatExport.runtimeSummary(metadata.runtime);
+        metrics.textContent = ChatExport.runtimeSummary(metadata.runtime)
+            + (typeof metadata.runtime.label === 'string' ? ' · ' + metadata.runtime.label : '');
         metrics.title = 'Server processing time (not queue wait). Provider-reported input/output tokens across planning, answers, review and retries; excludes embeddings. Missing counts are not estimated.';
         contentDiv.appendChild(metrics);
     }

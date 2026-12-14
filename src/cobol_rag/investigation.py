@@ -869,7 +869,7 @@ def question_named_endpoints(payload):
 def anchor_reviewed_relation(relation, named):
     """Repair a reviewer relation whose subjects the question never names.
 
-    On 4 Dec "Which programs call PD1ER?" was reviewed as incoming with targets
+    On 4 Dec "Which programs call <program>?" was reviewed as incoming with targets
     set to the three callers found, so the direction check rejected a correct,
     approved answer. When none of the reviewer's subjects is named in the
     question but exactly one executed endpoint of that direction is, use it.
@@ -1373,8 +1373,8 @@ def collection_table(bundle):
 def requested_call_targets(request):
     """Call targets the user restricted the request to, upper-cased; empty when unrestricted.
 
-    "Which paragraph in PDCBVC calls PXRSEMAF?" can be answered from all of
-    PDCBVC's calls. Calls to other targets are outside the request, so an answer
+    "Which paragraph in PROGA calls SUBX?" can be answered from all of
+    PROGA's calls. Calls to other targets are outside the request, so an answer
     that leaves them out is not an incomplete list.
     """
     if not request:

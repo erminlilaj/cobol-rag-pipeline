@@ -1026,7 +1026,7 @@ class EvidenceTools:
         if tool == 'query' and args.get('table') == 'calls':
             # A call target need not be an analyzed program. Naming it as a
             # searched program failed with a generic registry error, and the
-            # model then dropped the target filter altogether (4 Dec, PXRSEMAF).
+            # model then dropped the target filter altogether (4 Dec).
             unknown = [str(p) for p in args.get('programs', []) if str(p).upper() not in self.programs]
             if unknown:
                 raise ToolError(f'{", ".join(unknown[:5])} is not in the analyzed program registry, so it cannot be '

@@ -1,6 +1,6 @@
 """The model must be able to see the source it found (4 December).
 
-"How are accounting items 1752 and 1753 calculated in PDHVAL50 and PDHVAL51?"
+"How are two accounting items calculated in two programs?"
 read 578 source lines. The prompt keeps a 12,000-character preview of them,
 which held the start of the first paragraph read and only 2 of the 19 lines
 naming the items. The model re-ran the same outlines and searches, was told
@@ -27,8 +27,8 @@ def source_lines(program, count, hits):
 
 
 DATA = {
-    ('A', 'source'): source_lines('A', 300, {250: "IF ITEM-CODE = '1752'", 251: 'COMPUTE AMOUNT = BASE * RATE',
-                                             270: "WHEN '1753'", 271: 'COMPUTE AMOUNT = BASE - DISCOUNT'}),
+    ('A', 'source'): source_lines('A', 300, {250: "IF ITEM-CODE = '9901'", 251: 'COMPUTE AMOUNT = BASE * RATE',
+                                             270: "WHEN '9902'", 271: 'COMPUTE AMOUNT = BASE - DISCOUNT'}),
     ('B', 'source'): source_lines('B', 300, {}),
     ('A', 'calls'): [dict(name='X', caller='A', target='X')],
     ('A', 'copybooks'): [dict(name='CPY1')],
@@ -56,10 +56,10 @@ def read_all_source(tools):
 
 
 def test_search_records_its_text_for_the_preview(tools):
-    result = tools.execute('search', dict(programs=['A'], text='1752', mode='literal'))
+    result = tools.execute('search', dict(programs=['A'], text='9901', mode='literal'))
     assert result['returned'] == 1
-    tools.execute('search', dict(programs=['A'], text='1752', mode='literal'))
-    assert tools.search_terms == ['1752']
+    tools.execute('search', dict(programs=['A'], text='9901', mode='literal'))
+    assert tools.search_terms == ['9901']
 
 
 def test_preview_keeps_the_lines_that_match_the_search(tools):
@@ -68,7 +68,7 @@ def test_preview_keeps_the_lines_that_match_the_search(tools):
     assert without['truncated']
     assert not {250, 270} & {r['line'] for r in without['rows'] if r['program'] == 'A'}
 
-    tools.search_terms = ['1752', '1753']
+    tools.search_terms = ['9901', '9902']
     preview = recovery_source_evidence(tools, max_chars=4000)
     kept = {r['line'] for r in preview['rows'] if r['program'] == 'A'}
     assert {250, 270} <= kept                                         # every hit line first

@@ -1,7 +1,7 @@
 """Repairs from the 4 December retests on the Mac mini. Synthetic evidence, no LLM.
 
 1. The callers result listed all analyzed programs in its relation (43,000-character prompts).
-2. The reviewer swapped caller and target for "Which programs call PD1ER?" and a correct,
+2. The reviewer swapped caller and target for "Which programs call TGT?" and a correct,
    approved answer was rejected by the direction check.
 3. "How many is that?" about review-flagged copybooks had to list every name, not the total.
 4. A reviewer check category nobody requested invalidated the whole review.
@@ -102,15 +102,15 @@ COUNT = dict(output='count', scope='corpus')
 
 def test_a_count_of_review_flags_needs_the_full_total_not_every_name(copybooks):  # noqa: F811
     result = flagged_query(copybooks)
-    total = f'The review artifact flags {len(FLAGGED)} copybooks for PDB305; 12 are not direct inclusions.'
+    total = f'The review artifact flags {len(FLAGGED)} copybooks for PRGX; 12 are not direct inclusions.'
     reasons = answer_checks('How many is that?', candidate_for(result, total), copybooks, [], COUNT)
     assert not [r for r in reasons if r.startswith('Review candidates that are not direct inclusions')]
 
-    words = 'Fourteen copybooks are flagged for PDB305.'
+    words = 'Fourteen copybooks are flagged for PRGX.'
     reasons = answer_checks('How many is that?', candidate_for(result, words), copybooks, [], COUNT)
     assert not [r for r in reasons if r.startswith('Review candidates that are not direct inclusions')]
 
-    subset = 'PDB305 has 2 flagged copybooks.'
+    subset = 'PRGX has 2 flagged copybooks.'
     reasons = answer_checks('How many is that?', candidate_for(result, subset), copybooks, [], COUNT)
     flagged = [r for r in reasons if r.startswith('Review candidates that are not direct inclusions')]
     assert flagged and 'state the full total 14' in flagged[0]
@@ -164,13 +164,13 @@ def test_the_reviewer_gets_the_lines_around_each_cited_line():
     ids = {}
     for line in range(1, 201):
         row = dict(program='A', source_file='A.CBL', paragraph='CALC', line=line,
-                   text="IF CODE = '1752'" if line == 120 else f'MOVE {line} TO AMOUNT')
+                   text="IF CODE = '0042'" if line == 120 else f'MOVE {line} TO AMOUNT')
         eid = f'E{line}'
         tools.evidence[eid] = row
         ids[line] = eid
     context = cited_source_context(tools, [ids[121]], 10000)
     assert [r['line'] for r in context['rows']] == list(range(115, 128))
-    assert any(r['text'] == "IF CODE = '1752'" for r in context['rows'])   # the enclosing condition
+    assert any(r['text'] == "IF CODE = '0042'" for r in context['rows'])   # the enclosing condition
     assert context['rows'][0]['evidence_id'] == 'E115' and not context['truncated']
     small = cited_source_context(tools, [ids[121], ids[30]], 600)
     assert small['truncated'] and len(small['rows']) < 26

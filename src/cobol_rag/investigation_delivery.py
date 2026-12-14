@@ -190,13 +190,17 @@ def ranking_requested(request):
     return isinstance(order, str) and order.lstrip('-').lower() not in {'', 'name'}
 
 
-def ranking_selection(request, tools, named_programs):
-    """The one executed result sorted as requested on a measured field, with every value."""
+def ranking_selection(request, tools, named_programs, reviewed=()):
+    """The one executed result sorted as requested on a measured field, with every value.
+    Results already reviewed (delivered or rejected) are left out, so a rejected one never
+    blocks a later, correct result."""
     if not ranking_requested(request):
         return None
     requested = normalize_order(request.get('order_by'))
     found = {}
     for eid, row in _collections(tools):
+        if ('ranking', row['result_id']) in reviewed:
+            continue
         recipe = row['recipe']
         executed = recipe['args'].get('order_by')
         if not isinstance(executed, str) or not same_order(executed, requested):
@@ -216,8 +220,12 @@ def programs_named(tools, text):
     """Analyzed programs named in a text, in the order they appear."""
     upper = str(text or '').upper()
     tokens = {t.rstrip('.') for t in re.findall(r'[A-Z0-9_$.-]+', upper)}
+    tokens |= {t.split('.')[0] for t in tokens if '.' in t}       # PROGX.CBL names PROGX
     named = [p for p in tools.programs if p in tokens]
     return sorted(named, key=lambda p: upper.find(p))
+
+
+SOURCE_FILE = re.compile(r'\b[A-Z0-9$#@_-]+\.(?:CBL|COB|CPY|CBX|PCO|JCL)\b', re.I)
 
 
 def ranking_programs(request, question, tools):
@@ -226,7 +234,11 @@ def ranking_programs(request, question, tools):
     named = programs_named(tools, ' '.join(t for t in (request.get('resolved_question'), question) if t))
     if len(named) >= 2:
         return named
-    if not named and isinstance(request.get('limit'), int) and 0 < request['limit'] <= MAX_STRUCTURED_MEMBERS:
+    text = ' '.join(t for t in (request.get('resolved_question'), question) if t)
+    # "Rank those 10" names a list, not the corpus: only a question that names no
+    # program or file is a corpus-wide top N.
+    if (not named and not SOURCE_FILE.search(text) and isinstance(request.get('limit'), int)
+            and 0 < request['limit'] <= MAX_STRUCTURED_MEMBERS):
         return list(tools.programs)
     return None
 
@@ -346,7 +358,7 @@ def render_comparison(plan, sections):
 
 def structured_answer(question, request, tools, named_programs, trace, reviewed):
     """(key, candidate, execution) when the system can write the whole answer, else None."""
-    selection = ranking_selection(request, tools, named_programs)
+    selection = ranking_selection(request, tools, named_programs, reviewed)
     if selection is None and ranking_requested(request):
         # Step 4: a ranking by a measured value needs no exploration; run the sorted query.
         programs = ranking_programs(request, question, tools)
@@ -355,7 +367,7 @@ def structured_answer(question, request, tools, named_programs, trace, reviewed)
             reviewed.add(attempt)
             if run_ranking(request, programs, tools, trace):
                 selection = ranking_selection(request, tools, set(programs) if len(programs) < len(tools.programs)
-                                              else named_programs)
+                                              else named_programs, reviewed)
     if selection is not None:
         eid, row, table, owners, executed = selection
         key = ('ranking', row['result_id'])

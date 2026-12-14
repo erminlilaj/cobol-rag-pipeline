@@ -160,3 +160,46 @@ def test_an_unsorted_result_is_not_presented_as_a_ranking(corpus):
     result = investigate(question, AppConfig(), budget=budget, resolved_request=rank_request(question))
     assert 'collection_scope_review' not in budget.phases
     assert not any(s.get('structured') for s in result['trace'])
+
+
+# --- 14 Dec, 15:01 run ------------------------------------------------------------------
+
+def test_a_follow_up_listing_files_ranks_those_programs_not_the_corpus(corpus):
+    question = 'Rank those 3 programs by number of source lines, highest first.'
+    resolved = 'Rank PRGALPHA.CBL, PRGGAMMA.CBL and PRGDELTA.CBL by number of source lines, highest first.'
+    budget = PhaseBudget([dict(passed=True, issues=[])])
+    result = investigate(question, AppConfig(), budget=budget,
+                         resolved_request=rank_request(resolved) | {'limit': 3})
+    assert ranked_lines(result['answer']) == ['1. PRGDELTA — 700 physical source lines',
+                                              '2. PRGALPHA — 300 physical source lines',
+                                              '3. PRGGAMMA — 50 physical source lines']
+
+
+def test_files_without_program_names_are_never_a_corpus_top_n(corpus):
+    from cobol_rag.investigation_delivery import ranking_programs
+    from cobol_rag.investigation_tools import EvidenceTools
+    tools = EvidenceTools(AppConfig())
+    request = rank_request('Rank NOTHERE.CBL and GONE.CBL by source lines') | {'limit': 10}
+    assert ranking_programs(request, 'Rank those 10', tools) is None
+    assert ranking_programs(rank_request('Top programs by source lines') | {'limit': 2}, 'x', tools) == list(SIZES)
+
+
+def test_a_rejected_ranking_does_not_block_the_models_correct_one(corpus):
+    question = 'Rank PRGALPHA and PRGBETA by source lines, highest first.'
+    query = dict(tool='query', args=dict(programs=['PRGALPHA', 'PRGBETA'], table='metrics',
+                                         order_by='-physical_source_lines', where=[dict(field='program', op='in',
+                                                                                         value=['PRGALPHA', 'PRGBETA'])]))
+    budget = PhaseBudget([dict(passed=False, issues=['wrong scope']), dict(action='tools', calls=[query]),
+                          dict(passed=True, issues=[])])
+    result = investigate(question, AppConfig(), budget=budget, resolved_request=rank_request(question))
+    assert budget.phases == ['collection_scope_review', 'decision', 'collection_scope_review']
+    assert result['status'] == 'complete'
+    assert ranked_lines(result['answer']) == ['1. PRGBETA — 1,200 physical source lines',
+                                              '2. PRGALPHA — 300 physical source lines']
+
+
+def test_program_names_are_recognized_in_file_names(corpus):
+    from cobol_rag.investigation_tools import EvidenceTools
+    names = {e['name'] for e in EvidenceTools(AppConfig()).mentioned_entities('Compare PRGALPHA.CBL with PRGBETA.cbl.')
+             if e['entity_type'] == 'program'}
+    assert names == {'PRGALPHA', 'PRGBETA'}

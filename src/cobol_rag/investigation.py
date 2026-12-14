@@ -324,6 +324,30 @@ def usable_request(request, entities=()):
     return request
 
 
+def normalize_enum_lists(tool, args):
+    """Optional list arguments limited to fixed words (source_outline verbs): accept the
+    words in any case and the first word of a phrase ("exec cics" -> EXEC); drop words the
+    tool does not know, and the argument when none is left. 14 Dec: one unknown verb made
+    two investigation steps fail validation."""
+    schema = (TOOL_SCHEMAS.get(tool) or {}).get('properties', {})
+    required = set((TOOL_SCHEMAS.get(tool) or {}).get('required', []))
+    for key, spec in schema.items():
+        allowed = (spec.get('items') or {}).get('enum') if spec.get('type') == 'array' else None
+        value = args.get(key)
+        if not allowed or not isinstance(value, list) or key in required:
+            continue
+        kept = []
+        for item in value:
+            word = str(item).strip().upper()
+            word = word if word in allowed else (word.split() or [''])[0]
+            if word in allowed and word not in kept:
+                kept.append(word)
+        if kept:
+            args[key] = kept
+        else:
+            args.pop(key)
+
+
 def normalize_decision(decision, tools):
     """Accept equivalent tool-call envelopes without changing query semantics."""
     if not isinstance(decision, dict):
@@ -361,6 +385,13 @@ def normalize_decision(decision, tools):
     for key in ('evidence_ids', 'requirements'):
         if isinstance(decision.get(key), str):
             decision[key] = [decision[key]]
+    answer = decision.get('answer')
+    if (decision.get('action') == 'final' and isinstance(answer, list) and answer
+            and all(isinstance(item, str) for item in answer)):
+        # 14 Dec: a list answer written as a JSON array of lines was refused twice. The
+        # lines are the answer; join them and let the normal checks judge the content.
+        decision['answer'] = '\n'.join(item if re.match(r'\s*(?:[-*\u2022]|\d+[.)])\s', item) else f'- {item}'
+                                       for item in answer)
     if decision.get('action') == 'final' and tools is not None and isinstance(decision.get('evidence_ids', []), list):
         # Inline citations already select evidence. Reconcile representations;
         # never fabricate or accept an unknown reference.
@@ -386,6 +417,7 @@ def normalize_decision(decision, tools):
                 raise ToolError('Conflicting table in tool request.')
             call.update(tool='query', args={**args, 'table': table})
         args = call.get('args', {})
+        normalize_enum_lists(call.get('tool'), args)
         if call.get('tool') == 'source_outline' and isinstance(args.get('terms'), str):
             terms = args['terms']
             # Repair only explicit comma-separated identifier tokens. Preserve
@@ -583,17 +615,19 @@ class Budget:
         self.answer_extended = False
 
     def extend_for_answer(self):
-        """Once, when the answer phase starts: give writing, review and one repair their
+        """Once, when the answer phase needs it: give writing, review and one repair their
         own time. Never earlier than the normal deadline, never past timeout + extension."""
         if self.answer_extended:
             return
-        self.answer_extended = True
         extra = self.config.investigation.answer_extension_seconds
         if extra <= 0:
             return
         before = self.deadline
         self.deadline = max(before, min(time.monotonic() + extra, before + extra))
+        # Used up only when it adds time: on 14 Dec the first review at about 175 s
+        # added nothing and left no extension for the answer after 480 s.
         if self.deadline > before:
+            self.answer_extended = True
             emit_progress('time_extended', 'More time given for writing and checking the answer.',
                           added_seconds=round(self.deadline - before, 1),
                           deadline_remaining_seconds=round(self.deadline - time.monotonic(), 1))
@@ -947,10 +981,16 @@ def review_answer(budget, instructions, payload, trace):
     # The reviewer wrote about 1,400 tokens per review on 14 Dec (about 26 s at the Mac
     # mini's 53 tokens/s). Short fields keep the verdict and lose nothing it is checked on.
     # Limits are guidance only: a longer review is still valid and never re-requested.
-    instructions += ('\nBe brief: the review feeds automatic checks and answer repair. Each issue is one sentence '
-                     'of at most 25 words naming what is wrong. In source_claim_checks give one entry per '
-                     'distinct material claim (at most 8), with claim and reason of at most 15 words each. '
-                     'Do not restate the answer, the question or the evidence.')
+    # 14 Dec: telling the reviewer about source_claim_checks when its schema had no such
+    # field made it list every claim, supported ones included, under issues, so a correct
+    # summary failed five reviews. issues holds problems only.
+    instructions += ('\nBe brief: the review feeds automatic checks and answer repair. issues lists only '
+                     'problems that make the answer wrong, unsupported or incomplete, each one sentence of at '
+                     'most 25 words; never list supported or correct claims there. With no problems, return '
+                     'passed=true and issues=[]. Do not restate the answer, the question or the evidence.')
+    if semantic_checks:
+        instructions += ('\nIn source_claim_checks give one entry per distinct material claim (at most 8), '
+                         'with claim and reason of at most 15 words each.')
     instructions += '\nReturn every required response_schema field. The schema describes your REVIEW, not an answer or tool decision. On rejection identify repair=answer (facts already available), evidence (missing/wrong evidence), or request (wrong resolved intent). For request repair provide corrected_request preserving the original user meaning. Independently map the original request onto caller -> target: outgoing requires callers, incoming requires targets. The optional target field is for outgoing restrictions only; omit it for incoming.'
     if payload.get('cited_source_context', {}).get('rows'):
         instructions += ('\ncited_source_context holds the registered source lines around each cited line, '

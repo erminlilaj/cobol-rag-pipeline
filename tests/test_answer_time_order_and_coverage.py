@@ -355,3 +355,41 @@ def test_a_comparison_field_is_resolved(calls):
     result = calls.execute('compare_programs', dict(table='calls', left_value='A', right_value='B',
                                                     operation='intersection', field='targets'))
     assert [r['name'] for r in result['rows']] == ['X'] and result['field_corrections']['targets'] == 'target'
+
+
+# --- 14 Dec, 15:01 run ------------------------------------------------------------------
+
+def test_an_early_extension_that_adds_nothing_is_not_used_up():
+    budget = Budget(with_extension(300))
+    budget.deadline = first = time.monotonic() + 400   # first review with 400 s of the 480 left
+    budget.extend_for_answer()                          # nothing added
+    assert budget.deadline == first and budget.answer_extended is False
+    budget.deadline = time.monotonic() - 1         # investigating ran past the deadline
+    before = budget.deadline
+    budget.extend_for_answer()
+    assert budget.deadline > before + 290 and budget.answer_extended is True
+
+
+def test_the_reviewer_lists_only_problems_and_claim_checks_only_when_asked():
+    plain = InstructionBudget([dict(passed=True, issues=[])])
+    review_answer(plain, 'Review.', {'original_question': 'Summarize A.', 'candidate': {}, 'evidence_contracts': []}, [])
+    assert 'never list supported or correct claims' in plain.instructions[0]
+    assert 'source_claim_checks' not in plain.instructions[0]
+    checked = InstructionBudget([dict(passed=True, issues=[], source_claim_checks=[
+        dict(check='condition_scope', claim='c', supported=True, reason='r')])])
+    review_answer(checked, 'Review.', {'original_question': 'Explain.', 'candidate': {}, 'evidence_contracts': [],
+                                       'resolved_request': {'analysis_checks': ['condition_scope']}}, [])
+    assert 'In source_claim_checks give one entry per' in checked.instructions[0]
+
+
+def test_a_list_answer_is_joined_and_outline_words_are_normalized():
+    tools_stub = type('T', (), {'evidence': {}})()
+    final = normalize_decision(dict(action='final', mode='technical', status='complete', evidence_ids=[],
+                                    answer=['A.CBL', 'B.CBL', '3. C.CBL']), tools_stub)
+    assert final['answer'] == '- A.CBL\n- B.CBL\n3. C.CBL'
+    call = normalize_decision(dict(action='tools', calls=[dict(tool='source_outline', args=dict(
+        program='A', verbs=['move', 'exec cics', 'GOTO', 'MOVE']))]), tools_stub)['calls'][0]
+    assert call['args']['verbs'] == ['MOVE', 'EXEC']
+    call = normalize_decision(dict(action='tools', calls=[dict(tool='source_outline', args=dict(
+        program='A', verbs=['GOTO']))]), tools_stub)['calls'][0]
+    assert 'verbs' not in call['args']

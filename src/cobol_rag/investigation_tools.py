@@ -245,6 +245,9 @@ class EvidenceTools:
         _, entities = _catalogue(str(root) if root else '')
         tokens = set(re.findall(r'[A-Za-z0-9_$.-]+', text.upper()))
         tokens |= {token.rstrip('.') for token in tokens}
+        # A source file names its program: PROGX.CBL -> PROGX (14 Dec: a resolved
+        # follow-up listed ten files and no program was recognized).
+        tokens |= {token.split('.')[0] for token in tokens if '.' in token.strip('.')}
         matches = [{'name': p, 'program': p, 'entity_type': 'program'}
                    for p in self.programs if p in tokens]
         matches.extend({'name': e.value, 'program': e.program, 'entity_type': e.entity_type}

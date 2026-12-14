@@ -102,6 +102,11 @@ class InvestigationConfig:
     max_model_calls: int = 16
     max_tool_calls: int = 20
     timeout_seconds: int = 240
+    # Extra time for the answer once investigating ends: writing, reviewing and one
+    # repair of a partial answer. The total stays below timeout + this extension.
+    # On 14 Dec a reviewed answer (5 of 6 claims supported) lost its repair to the
+    # 480 s deadline with 15 s left.
+    answer_extension_seconds: int = 120
     context_window: int = 16384
     source_line_limit: int = 120
     preview_chars: int = 10000
@@ -113,6 +118,8 @@ class InvestigationConfig:
             raise ValueError('Investigation context_window requires 8192..131072 tokens.')
         if not 3 <= self.max_model_calls <= 32 or not 1 <= self.max_tool_calls <= 60 or not 10 <= self.timeout_seconds <= 900:
             raise ValueError('Investigation limits require 3..32 model calls, 1..60 tool calls and 10..900 seconds.')
+        if not 0 <= self.answer_extension_seconds <= 600:
+            raise ValueError('Investigation answer_extension_seconds requires 0..600 seconds.')
         if not 20 <= self.source_line_limit <= 500 or not 1000 <= self.preview_chars <= 50000:
             raise ValueError('Investigation source/preview limits are out of range.')
 
@@ -192,11 +199,13 @@ def _apply_env_overrides(data: dict[str, Any]) -> dict[str, Any]:
         if profile == "large":
             result.setdefault("investigation", {}).update({
                 "profile": "large", "max_model_calls": 24, "max_tool_calls": 40,
-                "timeout_seconds": 480, "context_window": 32768,
+                "timeout_seconds": 480, "answer_extension_seconds": 300, "context_window": 32768,
                 "source_line_limit": 240, "preview_chars": 18000,
             })
         else:
             _set_nested(result, ("investigation", "profile"), profile)
+    if extension := os.getenv("COBOL_RAG_ANSWER_EXTENSION_SECONDS"):
+        _set_nested(result, ("investigation", "answer_extension_seconds"), int(extension))
     return result
 
 

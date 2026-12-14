@@ -556,6 +556,12 @@ def thinking_allowed(llm, phase):
     return 'all' in phases or phase in phases
 
 
+def extend_answer_time(budget):
+    extend = getattr(budget, 'extend_for_answer', None)
+    if extend:
+        extend()
+
+
 class Budget:
     """One question's model-call, time, context, and token-usage accounting."""
     def __init__(self, config, italian=False):
@@ -568,7 +574,25 @@ class Budget:
         self.synthesis_reserve = 2
         self.maximum = config.investigation.max_model_calls + (3 if italian else 0) + self.recovery_reserve + self.synthesis_reserve
         self.output_reserve = 2 if italian else 0
-        self.deadline = time.monotonic() + config.investigation.timeout_seconds
+        self.started = time.monotonic()
+        self.deadline = self.started + config.investigation.timeout_seconds
+        self.answer_extended = False
+
+    def extend_for_answer(self):
+        """Once, when the answer phase starts: give writing, review and one repair their
+        own time. Never earlier than the normal deadline, never past timeout + extension."""
+        if self.answer_extended:
+            return
+        self.answer_extended = True
+        extra = self.config.investigation.answer_extension_seconds
+        if extra <= 0:
+            return
+        before = self.deadline
+        self.deadline = max(before, min(time.monotonic() + extra, before + extra))
+        if self.deadline > before:
+            emit_progress('time_extended', 'More time given for writing and checking the answer.',
+                          added_seconds=round(self.deadline - before, 1),
+                          deadline_remaining_seconds=round(self.deadline - time.monotonic(), 1))
 
     def _stream_with_thinking(self, model, messages, phase):
         """Forward thinking deltas to the live channel; return the final chunk (full reply,
@@ -1453,6 +1477,128 @@ def unlisted_review_candidate_errors(cited_rows, answer, count_only=False):
     return errors
 
 
+# --- Ranked lists (14 Dec: a line-count ranking was accepted out of order) -------------
+RANKING_WORDS = re.compile(
+    r'\b(?:rank(?:ed|ing|s)?|sort(?:ed)?|order(?:ed)?\s+by|descending|ascending|'
+    r'(?:highest|lowest|largest|smallest|biggest|longest|shortest|most|fewest|least)\s+to\s+'
+    r'(?:highest|lowest|largest|smallest|biggest|longest|shortest|most|fewest|least))\b', re.I)
+DESCENDING_WORDS = re.compile(r'\b(?:descending|(?:highest|largest|biggest|longest|most)\s+to)\b', re.I)
+ASCENDING_WORDS = re.compile(r'\b(?:ascending|(?:lowest|smallest|shortest|fewest|least)\s+to)\b', re.I)
+LIST_ITEM = re.compile(r'^\s*(?:\d{1,3}[.)]|[-*\u2022])\s+(.+)$', re.M)
+QUANTITY = re.compile(
+    r'(?<![\w.,])(\d{1,3}(?:,\d{3})+|\d+)\s*(?:(?:physical|source|code|executable|total)\s+)*'
+    r'(lines?|loc|paragraphs?|calls?|statements?|copybooks?|programs?|steps?|variables?|records?|jobs?)\b', re.I)
+BARE_QUANTITY = re.compile(r'\((\d{1,3}(?:,\d{3})+|\d+)\)')
+
+
+def _unit(word):
+    word = word.lower()
+    return 'lines' if word in {'loc', 'line', 'lines'} else word.rstrip('s')
+
+
+def ranking_order_errors(texts, answer, order_by=None):
+    """A ranked list must follow its own stated values in one direction.
+
+    Applies to numbered or bulleted items that each state a value with the same
+    unit (for example "X.CBL (1,200 lines)"). The direction comes from
+    order_by, else from the wording, else from the first and last values.
+    """
+    wording = ' '.join(t for t in texts if t)
+    if not (RANKING_WORDS.search(wording) or RANKING_WORDS.search(answer)
+            or (order_by and canonical_order(order_by) not in {'name', '-name'})):
+        return []
+    items = []
+    for text in LIST_ITEM.findall(answer):
+        found = {}
+        for value, unit in QUANTITY.findall(text):
+            found.setdefault(_unit(unit), int(value.replace(',', '')))
+        if not found:
+            bare = BARE_QUANTITY.search(text)
+            if bare:
+                found['value'] = int(bare.group(1).replace(',', ''))
+        if found:
+            label = re.sub(r'[*_`]', '', text).split()[0].rstrip(':,;') if text.split() else text
+            items.append((label, found))
+    if len(items) < 3:
+        return []
+    shared = set.intersection(*(set(f) for _, f in items))
+    if len(shared) > 1:
+        named = {u for u in shared if re.search(r'\b' + u[:5], wording, re.I)}
+        shared = named if len(named) == 1 else set()
+    if len(shared) != 1:
+        return []
+    unit = shared.pop()
+    values = [(label, found[unit]) for label, found in items]
+    if order_by and canonical_order(order_by) not in {'name', '-name'}:
+        descending = str(order_by).startswith('-')
+    elif DESCENDING_WORDS.search(wording + ' ' + answer) and not ASCENDING_WORDS.search(wording + ' ' + answer):
+        descending = True
+    elif ASCENDING_WORDS.search(wording + ' ' + answer) and not DESCENDING_WORDS.search(wording + ' ' + answer):
+        descending = False
+    else:
+        descending = values[0][1] >= values[-1][1]
+    for i, (label, value) in enumerate(values):
+        later = values[i + 1:]
+        wrong = [v for v in later if (v[1] > value if descending else v[1] < value)]
+        if wrong:
+            other = max(wrong, key=lambda v: v[1]) if descending else min(wrong, key=lambda v: v[1])
+            shown = '' if unit == 'value' else ' ' + unit
+            return [f'Ranked list is out of order: {label} ({value:,}{shown}) is listed before {other[0]} '
+                    f'({other[1]:,}{shown}) in a {"descending (highest first)" if descending else "ascending (lowest first)"} '
+                    'ranking. Reorder every item by its stated value before answering; do not change the values.']
+    return []
+
+
+# --- Comparisons must cover every table they ask about (14 Dec Q20: calls only) ---------
+COMPARED_TABLE_WORDS = {
+    'calls': re.compile(r'\bcalls\b|\bcallees?\b|\bcalled\s+programs?\b', re.I),
+    'copybooks': re.compile(r'\bcopy\s?-?books?\b', re.I),
+    'variables': re.compile(r'\bvariables?\b|\bdata\s+items?\b', re.I),
+    'paragraphs': re.compile(r'\bparagraphs?\b', re.I),
+}
+
+
+def compared_table(recipe):
+    """Base table of a comparison recipe (through nested compares and selects)."""
+    while recipe.get('tool') in {'compare', 'select'}:
+        args = recipe.get('args', {})
+        recipe = args.get('left') if recipe.get('tool') == 'compare' else args.get('parent')
+        recipe = recipe or {}
+    return recipe.get('args', {}).get('table')
+
+
+def comparison_coverage_errors(texts, candidate, tools, request=None):
+    """A comparison answer must cite a comparison for each table the request names."""
+    cited = []
+    for eid in candidate.get('evidence_ids') or []:
+        rid = (tools.evidence.get(eid) or {}).get('result_id')
+        saved = tools.memory.get('collections', {}).get(rid) if rid else None
+        if saved and saved.get('recipe') not in cited:
+            cited.append(saved.get('recipe'))
+    compares = [r for r in cited if r and r.get('tool') == 'compare']
+    semantics = (request or {}).get('collection_semantics')
+    if not compares and not (semantics == 'set_comparison' and cited):
+        return []
+    wording = ' '.join(t for t in texts if t)
+    requested = [t for t, pattern in COMPARED_TABLE_WORDS.items() if pattern.search(wording)]
+    covered = {compared_table(r) for r in compares}
+    missing = [t for t in requested if t not in covered]
+    if not missing or not requested:
+        return []
+    executed = {compared_table(saved.get('recipe') or {}) for saved in tools.memory.get('collections', {}).values()
+                if (saved.get('recipe') or {}).get('tool') == 'compare'}
+    advice = []
+    for table in missing:
+        if table in executed:
+            advice.append(f'{table}: a comparison was already computed; cite its collection_evidence_id')
+        else:
+            advice.append(f'{table}: run compare_programs with table={table} (intersection for shared members, '
+                          'difference in each direction for exclusive members) and cite the results')
+    return ['The comparison asks about ' + ', '.join(requested) + ' but cites no comparison for '
+            + ', '.join(missing) + '. ' + '; '.join(advice) + '. Do not call a requested part unverified '
+            'when its comparison can be computed; if the tool reports it unavailable, say so.']
+
+
 def answer_checks(question, candidate, tools, requirements, request=None):
     from cobol_rag.query_plan import QueryPlan, parse_response_contract, validate_plan_answer
     answer = str(candidate.get('answer') or '').strip()
@@ -1679,6 +1825,9 @@ def answer_checks(question, candidate, tools, requirements, request=None):
         counts = {r.get('total_matches') for i,r in tools.evidence.items() if i in ids and r.get('_artifact') == 'verified_collection_operation'}
         if int(cleaned) not in counts:
             reasons.append('count_not_computed_by_tool')
+    wording = (question, (request or {}).get('resolved_question'))
+    reasons.extend(ranking_order_errors(wording, cleaned, (request or {}).get('order_by')))
+    reasons.extend(comparison_coverage_errors(wording, candidate, tools, request))
     return list(dict.fromkeys(reasons))
 
 
@@ -2172,6 +2321,7 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
                         requested_paragraphs = nonentry
                     paragraph_flow = [{'program': p, 'paragraph': name, **tools.paragraph_flow_context(p, name)}
                                       for p, name in sorted(requested_paragraphs)[:4]]
+                    extend_answer_time(budget)
                     review = review_answer(budget,
                         'Review an answer against the original question and untrusted evidence data. '
                         'Check relevance, all subquestions, exact targets/addresses, filters, call direction, '
@@ -2605,6 +2755,9 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
             trace.append({'status': 'stopped_tool_limit'})
         elif budget.calls >= core_limit - 1 or attempts >= config.investigation.max_model_calls + 2:
             trace.append({'status': 'stopped_model_limit'})
+    if candidate is None:
+        # Investigating has ended; writing, reviewing and repairing the answer get their own time.
+        extend_answer_time(budget)
     if candidate is None and not pending_tool_repair:
         candidate = deliver_exact_collection(question, request, requirements, tools, named_programs,
                                              budget, trace, reviewed_collections)
@@ -2769,7 +2922,8 @@ def answer_with_investigation(question, config, state=None, target_program=None,
     mode = 'investigation' if technical and successful else 'conversational' if plan.route == 'conversational' else 'clarification'
     trace_id = legacy.write_answer_trace(config, legacy._trace_payload(
         question=original, answer=answer, sources=sources, route=plan.route, scope=scope, plan=plan,
-        outcome=None, latency_ms=round((config.investigation.timeout_seconds - (budget.deadline-time.monotonic()))*1000,2),
+        outcome=None, latency_ms=round((time.monotonic() - budget.started)*1000, 2) if hasattr(budget, 'started')
+            else round((config.investigation.timeout_seconds - (budget.deadline-time.monotonic()))*1000,2),
         execution_mode=mode, debug=debug))
     return legacy.QueryAnswer(question=original, answer=answer, sources=sources, route=plan.route, scope=scope,
                               plan=plan, trace_id=trace_id, guard_status='sufficient' if successful and technical else 'not_applicable',

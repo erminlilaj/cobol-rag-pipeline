@@ -1,0 +1,209 @@
+"""Repairs from the 14 December run on the Mac mini. Synthetic evidence, no LLM.
+
+1. A source question used its 480 s investigating; the partial answer was reviewed
+   (5 of 6 claims supported) and its one repair started with 15 s left and timed out.
+2. A ranking by line count was accepted with a smaller program above a larger one.
+3. "Shared and exclusive calls and copybooks" was answered with calls only, calling
+   copybooks unverified although their comparison could be computed.
+"""
+import os
+import time
+from dataclasses import replace
+
+import pytest
+
+from cobol_rag.config import AppConfig, InvestigationConfig, _apply_env_overrides
+from cobol_rag.investigation import (Budget, answer_checks, comparison_coverage_errors, investigate,
+                                     ranking_order_errors)
+from cobol_rag.investigation_tools import ToolError
+from test_investigation import evidence  # noqa: F401
+from test_memory_and_check_repairs import COMPARISON, comparison_answer, tools  # noqa: F401
+
+
+def with_extension(seconds, config=None):
+    config = config or AppConfig()
+    return replace(config, investigation=replace(config.investigation, answer_extension_seconds=seconds))
+
+
+# 1. ------------------------------------------------------------------------
+
+def test_the_extension_starts_from_now_and_never_exceeds_timeout_plus_extension():
+    budget = Budget(with_extension(300))
+    now = time.monotonic()
+    budget.deadline = now + 110                       # investigating stopped with 110 s left
+    budget.extend_for_answer()
+    assert now + 299 < budget.deadline < now + 302     # the answer gets its 300 s
+    budget.deadline = now + 5
+    budget.extend_for_answer()                        # only once per question
+    assert budget.deadline == now + 5
+
+    late = Budget(with_extension(300))
+    late.deadline = time.monotonic() - 20             # past the deadline already
+    before = late.deadline
+    late.extend_for_answer()
+    assert abs(late.deadline - (before + 300)) < 0.01  # capped at timeout + extension
+
+    early = Budget(with_extension(300))
+    before = early.deadline                           # 240 s left: nothing is added
+    early.extend_for_answer()
+    assert before <= early.deadline < before + 61
+
+    off = Budget(with_extension(0))
+    before = off.deadline - 300
+    off.deadline = before
+    off.extend_for_answer()
+    assert off.deadline == before
+
+
+def test_large_profile_and_environment_set_the_extension(monkeypatch):
+    monkeypatch.setenv('COBOL_RAG_INVESTIGATION_PROFILE', 'large')
+    assert _apply_env_overrides({})['investigation']['answer_extension_seconds'] == 300
+    monkeypatch.setenv('COBOL_RAG_ANSWER_EXTENSION_SECONDS', '0')
+    assert _apply_env_overrides({})['investigation']['answer_extension_seconds'] == 0
+    assert InvestigationConfig().answer_extension_seconds == 120
+    with pytest.raises(ValueError):
+        InvestigationConfig(answer_extension_seconds=601)
+
+
+class ClockBudget(Budget):
+    """Each model call uses up time by moving the deadline closer, as on the Mac mini."""
+    SPEND = {'decision': 40, 'partial_synthesis': 45, 'review': 45}
+
+    def __init__(self, config, responses):
+        super().__init__(config)
+        self.responses = {phase: iter(items) for phase, items in responses.items()}
+        self.deadline = time.monotonic() + 100
+        self.phases = []
+
+    def call(self, system, payload=None, output_schema=None, reserve=0, phase='decision'):
+        if time.monotonic() >= self.deadline:
+            raise ToolError('Investigation budget exhausted.')
+        self.calls += 1
+        self.phases.append(phase)
+        self.deadline -= self.SPEND.get(phase, 40)
+        result = next(self.responses[phase])
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def stalled_then_reviewed():
+    invalid = ToolError("Invalid decision at ['action']: 'final' was expected; received tools")
+    partial = dict(action='final', mode='technical', status='partial', evidence_ids=['E1'],
+                   answer='A records V1 and V2 [E1]. Its conversion rule is not established.')
+    return {
+        'decision': [dict(action='tools', calls=[dict(tool='query', args=dict(programs=['A'], table='variables'))]),
+                     invalid, invalid, invalid, invalid],
+        'partial_synthesis': [dict(partial, answer=partial['answer'] + ' V1 is converted to V2.'), partial],
+        'review': [dict(passed=False, issues=['The conversion claim is not supported by the cited lines.'],
+                        repair='answer'),
+                   dict(passed=True, issues=[])],
+    }
+
+
+def run(config):
+    question = 'Explain A variables and conversion behavior.'
+    budget = ClockBudget(config, stalled_then_reviewed())
+    result = investigate(question, config, budget=budget,
+                         resolved_request=dict(resolved_question=question, output='other', limit=None, scope='corpus'))
+    return budget, result
+
+
+def test_the_rejected_partial_answer_gets_its_repair_with_the_extension(evidence):  # noqa: F811
+    budget, result = run(with_extension(240))
+    assert result['status'] == 'partial'
+    assert budget.phases[-4:] == ['partial_synthesis', 'review', 'partial_synthesis', 'review']
+    assert 'converted' not in result['answer']
+
+
+def test_without_the_extension_the_answer_is_lost_as_on_14_december(evidence):  # noqa: F811
+    budget, result = run(with_extension(0))
+    assert result['status'] == 'failed'
+    assert budget.phases.count('partial_synthesis') < 2      # no time for the repair
+
+
+# 2. ------------------------------------------------------------------------
+
+RANKED = ('Listed by their recorded line counts from highest to lowest:\n\n'
+          '1. P1.CBL (3,100 lines)\n2. P2.CBL (2,050 lines)\n3. P3.CBL (800 lines)\n'
+          '4. P4.CBL (60 lines)\n5. P5.CBL (240 lines)\n6. P6.CBL (150 lines)')
+
+
+def test_an_out_of_order_ranking_is_rejected_with_the_first_misplaced_item():
+    errors = ranking_order_errors(('Rank these files by line count',), RANKED)
+    assert len(errors) == 1
+    assert 'P4.CBL (60 lines) is listed before P5.CBL (240 lines)' in errors[0]
+    assert 'descending' in errors[0]
+
+
+def test_correct_rankings_and_non_rankings_pass():
+    fixed = RANKED.replace('4. P4.CBL (60 lines)\n5. P5.CBL (240 lines)\n6. P6.CBL (150 lines)',
+                           '4. P5.CBL (240 lines)\n5. P6.CBL (150 lines)\n6. P4.CBL (60 lines)')
+    assert ranking_order_errors(('Rank these files by line count',), fixed) == []
+    ascending = '1. A (5 paragraphs)\n2. B (9 paragraphs)\n3. C (9 paragraphs)\n4. D (40 paragraphs)'
+    assert ranking_order_errors(('Sort them by paragraphs, ascending',), ascending) == []
+    assert ranking_order_errors(('Sort them by paragraphs, descending',), ascending)
+    # Not a ranking request and no ranking wording: an unordered list is fine.
+    assert ranking_order_errors(('List the programs and their sizes',),
+                                '- A (10 lines)\n- B (300 lines)\n- C (20 lines)') == []
+    # A requested numeric order_by makes it a ranking without the words.
+    assert ranking_order_errors(('List the programs',), '- A (10 lines)\n- B (300 lines)\n- C (20 lines)',
+                                order_by='-lines')
+    # Fewer than three valued items, or items without values, are not judged.
+    assert ranking_order_errors(('Rank them',), '1. A (10 lines)\n2. B (300 lines)') == []
+    assert ranking_order_errors(('Rank them',), '1. ZZ24.CBL\n2. ZZ23.CBL\n3. ZZ22.CBL') == []
+
+
+def test_program_names_with_digits_are_not_read_as_values():
+    answer = '1. ZZ305.CBL (900 lines)\n2. ZZ1ER.CBL (500 lines)\n3. ZZ24X.CBL (100 lines)'
+    assert ranking_order_errors(('Rank by line count',), answer) == []
+
+
+def test_answer_checks_report_the_misordered_ranking(evidence):  # noqa: F811
+    candidate = dict(answer=RANKED, mode='conversational', status='complete', evidence_ids=[])
+    reasons = answer_checks('Rank these files by line count', candidate, evidence, [], None)
+    assert [r for r in reasons if r.startswith('Ranked list is out of order')]
+
+
+# 3. ------------------------------------------------------------------------
+
+def calls_only(tools):  # noqa: F811
+    results = [tools.execute('compare_programs', dict(table='calls', left_value=left, right_value=right,
+                                                      operation=operation))
+               for left, right, operation in (('A', 'B', 'intersection'), ('A', 'B', 'difference'),
+                                              ('B', 'A', 'difference'))]
+    ids = [r['collection_evidence_id'] for r in results]
+    return dict(answer='Shared call: C. Only A calls B; only B calls D. Copybook dependencies remain unverified. '
+                + ' '.join(f'[{i}]' for i in ids), mode='technical', status='complete', evidence_ids=ids,
+                collection_output='list')
+
+
+def test_a_comparison_that_leaves_out_a_requested_table_is_rejected(tools):  # noqa: F811
+    errors = comparison_coverage_errors((COMPARISON['resolved_question'],), calls_only(tools), tools, COMPARISON)
+    assert len(errors) == 1 and 'cites no comparison for copybooks' in errors[0]
+    assert 'compare_programs with table=copybooks' in errors[0]
+    reasons = answer_checks(COMPARISON['resolved_question'], calls_only(tools), tools, [], COMPARISON)
+    assert [r for r in reasons if 'cites no comparison for copybooks' in r]
+
+
+def test_an_uncited_computed_comparison_is_named_for_citation(tools):  # noqa: F811
+    tools.execute('compare_programs', dict(table='copybooks', left_value='A', right_value='B', operation='intersection'))
+    errors = comparison_coverage_errors((COMPARISON['resolved_question'],), calls_only(tools), tools, COMPARISON)
+    assert 'already computed; cite its collection_evidence_id' in errors[0]
+
+
+def test_a_comparison_covering_every_requested_table_passes(tools):  # noqa: F811
+    candidate = comparison_answer(tools, 'Shared call: C. Only A calls B; only B calls D. '
+                                         'Shared copybook: CPY2. Only A: CPY1. Only B: CPY3.')
+    assert comparison_coverage_errors((COMPARISON['resolved_question'],), candidate, tools, COMPARISON) == []
+
+
+def test_a_single_table_comparison_does_not_demand_other_tables(tools):  # noqa: F811
+    result = tools.execute('compare_programs', dict(table='copybooks', left_value='A', right_value='B',
+                                                    operation='intersection'))
+    eid = result['collection_evidence_id']
+    candidate = dict(answer=f'A and B share CPY2. [{eid}]', mode='technical', status='complete',
+                     evidence_ids=[eid], collection_output='list')
+    for question in ('Which copybooks do A and B share?',
+                     'Which copybooks are shared by the programs that call X, A and B?'):
+        assert comparison_coverage_errors((question,), candidate, tools, COMPARISON) == []

@@ -5,6 +5,7 @@
 2. A ranking by line count was accepted with a smaller program above a larger one.
 3. "Shared and exclusive calls and copybooks" was answered with calls only, calling
    copybooks unverified although their comparison could be computed.
+4. A review wrote about 1,400 tokens (about 26 s) to check one answer.
 """
 import os
 import time
@@ -14,7 +15,7 @@ import pytest
 
 from cobol_rag.config import AppConfig, InvestigationConfig, _apply_env_overrides
 from cobol_rag.investigation import (Budget, answer_checks, comparison_coverage_errors, investigate,
-                                     ranking_order_errors)
+                                     ranking_order_errors, review_answer)
 from cobol_rag.investigation_tools import ToolError
 from test_investigation import evidence  # noqa: F401
 from test_memory_and_check_repairs import COMPARISON, comparison_answer, tools  # noqa: F401
@@ -207,3 +208,29 @@ def test_a_single_table_comparison_does_not_demand_other_tables(tools):  # noqa:
     for question in ('Which copybooks do A and B share?',
                      'Which copybooks are shared by the programs that call X, A and B?'):
         assert comparison_coverage_errors((question,), candidate, tools, COMPARISON) == []
+
+
+# 4. ------------------------------------------------------------------------
+
+class InstructionBudget:
+    maximum, output_reserve = 6, 0
+
+    def __init__(self, responses):
+        self.responses, self.calls, self.instructions = iter(responses), 0, []
+        self.deadline = time.monotonic() + 30
+
+    def call(self, instructions, payload=None, *args, **kwargs):
+        self.calls += 1
+        self.instructions.append(instructions)
+        return next(self.responses)
+
+
+def test_the_reviewer_is_asked_for_short_fields_and_a_long_review_still_counts():
+    long_reason = 'This reason is far longer than the requested fifteen words ' * 4
+    budget = InstructionBudget([dict(passed=True, issues=[], source_claim_checks=[
+        dict(check='condition_scope', claim='The IF guards the MOVE.', supported=True, reason=long_reason)])])
+    payload = {'original_question': 'Explain the conditions.', 'candidate': {}, 'evidence_contracts': [],
+               'resolved_request': {'analysis_checks': ['condition_scope']}}
+    review = review_answer(budget, 'Review.', payload, [])
+    assert 'Be brief' in budget.instructions[0] and 'at most 15 words' in budget.instructions[0]
+    assert review['passed'] is True and budget.calls == 1          # guidance, never a re-request

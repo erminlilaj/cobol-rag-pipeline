@@ -875,9 +875,12 @@ def review_answer(budget, instructions, payload, trace):
     if semantic_checks:
         properties['source_claim_checks'] = {'type': 'array', 'minItems': 1, 'maxItems': 20,
             'items': {'type': 'object', 'required': ['check', 'claim', 'supported', 'reason'],
-                      'properties': {'claim': {'type': 'string', 'minLength': 1},
+                      'properties': {'claim': {'type': 'string', 'minLength': 1,
+                                               'description': 'The claim in at most 15 words.'},
                                      'check': {'enum': semantic_checks},
-                                     'supported': {'type': 'boolean'}, 'reason': {'type': 'string', 'minLength': 1}},
+                                     'supported': {'type': 'boolean'},
+                                     'reason': {'type': 'string', 'minLength': 1,
+                                                'description': 'Why, in at most 15 words; cite line or evidence ID.'}},
                       'additionalProperties': False}}
         required.append('source_claim_checks')
     request_metadata = payload.get('resolved_request') or {}
@@ -937,6 +940,13 @@ def review_answer(budget, instructions, payload, trace):
             'collections': empty_relations,
             'establishes': 'No matching edges in these exact scopes. Every projection of these edges (including parameters, COMMAREA, lengths and locations) is empty. Those attributes are not missing evidence: there are no matching calls to attach them to.',
             'does_not_establish': 'Absence outside the searched scope, or absence of calls in the reverse direction.'}
+    # The reviewer wrote about 1,400 tokens per review on 14 Dec (about 26 s at the Mac
+    # mini's 53 tokens/s). Short fields keep the verdict and lose nothing it is checked on.
+    # Limits are guidance only: a longer review is still valid and never re-requested.
+    instructions += ('\nBe brief: the review feeds automatic checks and answer repair. Each issue is one sentence '
+                     'of at most 25 words naming what is wrong. In source_claim_checks give one entry per '
+                     'distinct material claim (at most 8), with claim and reason of at most 15 words each. '
+                     'Do not restate the answer, the question or the evidence.')
     instructions += '\nReturn every required response_schema field. The schema describes your REVIEW, not an answer or tool decision. On rejection identify repair=answer (facts already available), evidence (missing/wrong evidence), or request (wrong resolved intent). For request repair provide corrected_request preserving the original user meaning. Independently map the original request onto caller -> target: outgoing requires callers, incoming requires targets. The optional target field is for outgoing restrictions only; omit it for incoming.'
     if payload.get('cited_source_context', {}).get('rows'):
         instructions += ('\ncited_source_context holds the registered source lines around each cited line, '

@@ -85,29 +85,78 @@ def test_a_shared_only_question_is_not_turned_into_a_full_comparison(corpus):
 
 
 RANK = 'Rank PRGALPHA, PRGBETA, PRGGAMMA and PRGDELTA by number of source lines, highest first.'
+ORDER = ['1. PRGBETA — 1,200 physical source lines', '2. PRGDELTA — 700 physical source lines',
+         '3. PRGALPHA — 300 physical source lines', '4. PRGGAMMA — 50 physical source lines']
 
 
-def test_a_ranking_is_written_in_order_from_the_sorted_result(corpus):
-    query = dict(tool='query', args=dict(programs=list(SIZES), table='metrics', order_by='source_lines desc'))
-    budget = PhaseBudget([dict(action='tools', calls=[query]), dict(passed=True, issues=[])])
-    request = dict(resolved_question=RANK, output='list', scope='corpus', limit=None, offset=0,
-                   order_by='source_lines desc')
-    result = investigate(RANK, AppConfig(), budget=budget, resolved_request=request)
-    assert result['status'] == 'complete' and budget.phases == ['decision', 'collection_scope_review']
-    lines = [line for line in result['answer'].splitlines() if line[:1].isdigit()]
-    assert lines == ['1. PRGBETA — 1,200 physical source lines', '2. PRGDELTA — 700 physical source lines',
-                     '3. PRGALPHA — 300 physical source lines', '4. PRGGAMMA — 50 physical source lines']
+def rank_request(question=RANK, **extra):
+    return dict(resolved_question=question, output='list', scope='corpus', limit=None, offset=0,
+                order_by='source_lines desc', **extra)
+
+
+def ranked_lines(answer):
+    return [line for line in answer.splitlines() if line[:1].isdigit()]
+
+
+def test_a_ranking_runs_its_sorted_query_and_is_written_in_order(corpus):
+    budget = PhaseBudget([dict(passed=True, issues=[])])
+    result = investigate(RANK, AppConfig(), budget=budget, resolved_request=rank_request())
+    assert result['status'] == 'complete' and budget.phases == ['collection_scope_review']   # no exploration
+    assert ranked_lines(result['answer']) == ORDER
     assert 'All 4, ranked by physical source lines, highest first' in result['answer']
     assert ranking_order_errors((RANK,), result['answer']) == []
     assert any(s.get('structured') == 'ranking' for s in result['trace'])
+    assert [s['tool'] for s in result['trace'] if s.get('by') == 'structured_answer'] == ['query']
+
+
+def test_a_follow_up_ranks_the_programs_its_resolved_question_names(corpus):
+    budget = PhaseBudget([dict(passed=True, issues=[])])
+    result = investigate('Rank those by source lines, highest first.', AppConfig(), budget=budget,
+                         resolved_request=rank_request())
+    assert budget.phases == ['collection_scope_review'] and ranked_lines(result['answer']) == ORDER
+
+
+def test_a_corpus_top_n_ranks_every_program(corpus):
+    question = 'Which 2 programs have the most source lines?'
+    budget = PhaseBudget([dict(passed=True, issues=[])])
+    result = investigate(question, AppConfig(), budget=budget,
+                         resolved_request=rank_request(question) | {'limit': 2})
+    assert ranked_lines(result['answer']) == ORDER[:2] and 'Top 2 of 4' in result['answer']
+
+
+def test_an_ambiguous_sort_field_is_left_to_the_model(corpus):
+    question = 'Rank PRGALPHA and PRGBETA by paragraphs.'
+    request = rank_request(question) | {'order_by': '-paragraphs'}
+    budget = PhaseBudget([dict(action='final', mode='clarification', status='failed', answer='x', evidence_ids=[])])
+
+    def rows(self, program, table):
+        return [dict(mapa_paragraphs=10, source_procedure_paragraphs=12, program=program, _artifact=table,
+                     _row_id=f'{program}:{table}:0')]
+    import cobol_rag.investigation_tools as tools_module
+    original = tools_module.EvidenceTools.rows
+    tools_module.EvidenceTools.rows = rows
+    try:
+        result = investigate(question, AppConfig(), budget=budget, resolved_request=request)
+    finally:
+        tools_module.EvidenceTools.rows = original
+    assert budget.phases[0] == 'decision'
+    errors = [s for s in result['trace'] if s.get('by') == 'structured_answer' and s['status'] == 'error']
+    assert errors and 'It could mean mapa_paragraphs, source_procedure_paragraphs' in errors[0]['error']
+
+
+def test_a_rejected_ranking_is_not_run_again(corpus):
+    budget = PhaseBudget([dict(passed=False, issues=['wrong scope']),
+                          dict(action='final', mode='clarification', status='failed', answer='x', evidence_ids=[])])
+    result = investigate(RANK, AppConfig(), budget=budget, resolved_request=rank_request())
+    assert budget.phases[:2] == ['collection_scope_review', 'decision']
+    assert sum(1 for s in result['trace'] if s.get('by') == 'structured_answer') == 1
 
 
 def test_an_unsorted_result_is_not_presented_as_a_ranking(corpus):
+    question = 'Rank PRGALPHA by source lines.'                     # one program: nothing to run first
     query = dict(tool='query', args=dict(programs=list(SIZES), table='metrics'))
     budget = PhaseBudget([dict(action='tools', calls=[query]),
                           dict(action='final', mode='clarification', status='failed', answer='x', evidence_ids=[])])
-    request = dict(resolved_question=RANK, output='list', scope='corpus', limit=None, offset=0,
-                   order_by='source_lines desc')
-    result = investigate(RANK, AppConfig(), budget=budget, resolved_request=request)
+    result = investigate(question, AppConfig(), budget=budget, resolved_request=rank_request(question))
     assert 'collection_scope_review' not in budget.phases
     assert not any(s.get('structured') for s in result['trace'])

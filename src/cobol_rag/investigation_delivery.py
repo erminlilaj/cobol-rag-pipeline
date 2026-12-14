@@ -182,13 +182,19 @@ def _complete_page(row, request):
     return returned == expected and returned <= MAX_STRUCTURED_MEMBERS
 
 
+def ranking_requested(request):
+    """A corpus list ordered by something other than the name."""
+    if not request or request.get('scope') != 'corpus' or request.get('output') != 'list':
+        return False
+    order = normalize_order(request.get('order_by'))
+    return isinstance(order, str) and order.lstrip('-').lower() not in {'', 'name'}
+
+
 def ranking_selection(request, tools, named_programs):
     """The one executed result sorted as requested on a measured field, with every value."""
-    if not request or request.get('scope') != 'corpus' or request.get('output') != 'list':
+    if not ranking_requested(request):
         return None
     requested = normalize_order(request.get('order_by'))
-    if not isinstance(requested, str) or requested.lstrip('-').lower() in {'', 'name'}:
-        return None
     found = {}
     for eid, row in _collections(tools):
         recipe = row['recipe']
@@ -204,6 +210,42 @@ def ranking_selection(request, tools, named_programs):
             continue
         found[digest(recipe)] = (eid, row, next(iter(tables)), owners, executed)
     return next(iter(found.values())) if len(found) == 1 else None
+
+
+def programs_named(tools, text):
+    """Analyzed programs named in a text, in the order they appear."""
+    upper = str(text or '').upper()
+    tokens = {t.rstrip('.') for t in re.findall(r'[A-Z0-9_$.-]+', upper)}
+    named = [p for p in tools.programs if p in tokens]
+    return sorted(named, key=lambda p: upper.find(p))
+
+
+def ranking_programs(request, question, tools):
+    """Programs to rank: those the resolved request names (two or more), or the whole corpus
+    for an explicit top N. Otherwise the model chooses."""
+    named = programs_named(tools, ' '.join(t for t in (request.get('resolved_question'), question) if t))
+    if len(named) >= 2:
+        return named
+    if not named and isinstance(request.get('limit'), int) and 0 < request['limit'] <= MAX_STRUCTURED_MEMBERS:
+        return list(tools.programs)
+    return None
+
+
+def run_ranking(request, programs, tools, trace):
+    """Execute the sorted metrics query the ranking needs; errors are left to the model."""
+    limit = request.get('limit') if isinstance(request.get('limit'), int) else MAX_STRUCTURED_MEMBERS
+    args = dict(programs=list(programs), table='metrics', order_by=normalize_order(request['order_by']),
+                offset=request.get('offset', 0) or 0, limit=min(limit, MAX_STRUCTURED_MEMBERS))
+    shown = {**args, 'programs': len(args['programs'])}
+    try:
+        result = tools.execute('query', dict(args))
+    except (ToolError, OSError, ValueError) as error:
+        trace.append({'tool': 'query', 'status': 'error', 'args': shown, 'error': str(error)[:300],
+                      'by': 'structured_answer'})
+        return False
+    trace.append({'tool': 'query', 'status': 'ok', 'args': shown, 'returned': result['returned'],
+                  'result_id': result['result_id'], 'by': 'structured_answer'})
+    return True
 
 
 def render_ranking(selection):
@@ -305,6 +347,15 @@ def render_comparison(plan, sections):
 def structured_answer(question, request, tools, named_programs, trace, reviewed):
     """(key, candidate, execution) when the system can write the whole answer, else None."""
     selection = ranking_selection(request, tools, named_programs)
+    if selection is None and ranking_requested(request):
+        # Step 4: a ranking by a measured value needs no exploration; run the sorted query.
+        programs = ranking_programs(request, question, tools)
+        attempt = ('ranking_run', normalize_order(request['order_by']), tuple(programs or ()))
+        if programs and attempt not in reviewed:
+            reviewed.add(attempt)
+            if run_ranking(request, programs, tools, trace):
+                selection = ranking_selection(request, tools, set(programs) if len(programs) < len(tools.programs)
+                                              else named_programs)
     if selection is not None:
         eid, row, table, owners, executed = selection
         key = ('ranking', row['result_id'])

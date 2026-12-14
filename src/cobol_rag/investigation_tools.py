@@ -93,6 +93,22 @@ def field_tokens(name):
     return words
 
 
+def same_order(executed, requested):
+    """The executed ordering answers the requested one: same direction, and the same field
+    or one containing all the requested field's words (source_lines -> physical_source_lines)."""
+    def canonical(value):
+        if isinstance(value, str) and value.strip().lower() in {'alphabetical', 'alphabetically'}:
+            return 'name'
+        return normalize_order(value)
+    executed, requested = canonical(executed), canonical(requested)
+    if not (isinstance(executed, str) and isinstance(requested, str)):
+        return executed == requested
+    if executed.startswith('-') != requested.startswith('-'):
+        return False
+    done, asked = executed.lstrip('-'), requested.lstrip('-')
+    return done.lower() == asked.lower() or bool(field_tokens(asked)) and field_tokens(asked) <= field_tokens(done)
+
+
 def field_matches(name, candidates):
     """Candidate fields the name can stand for: same name, then a field containing all of
     its words, then a near-identical spelling. Several matches mean it is ambiguous."""

@@ -1,7 +1,10 @@
 """Render exact collection facts after the executor has applied scope and filters."""
 
+import re
+
 from cobol_rag.investigation_protocol import TABLE_INFO
-from cobol_rag.investigation_tools import digest
+from cobol_rag.investigation_tools import (METRIC_DEFINITIONS, ToolError, digest, field, normalize_order,
+                                           same_order)
 
 
 NAMED_TABLES = {'copybooks', 'variables', 'paragraphs', 'files', 'graph_nodes', 'artifacts'}
@@ -129,3 +132,204 @@ def render_collection(selection, output, *, count_only=False):
         label = {'intersection': 'Shared', 'union': 'Combined'}.get(operation, 'Verified')
         title = f'{label} {unit}{scope}'
     return f'{title} [{eid}]\n\n' + '\n'.join(members)
+
+
+# --- Structured answers the system writes itself (14 Dec) -------------------------------
+# A ranking was retyped out of order and a comparison left out copybooks; each mistake
+# then cost a check, a review and a repair. When the executed results already hold the
+# whole answer, the system writes it from them. Anything incomplete returns None and the
+# model answers as before.
+
+COMPARED_TABLE_WORDS = {
+    'calls': re.compile(r'\bcalls\b|\bcallees?\b|\bcalled\s+programs?\b', re.I),
+    'copybooks': re.compile(r'\bcopy\s?-?books?\b', re.I),
+    'variables': re.compile(r'\bvariables?\b|\bdata\s+items?\b', re.I),
+    'paragraphs': re.compile(r'\bparagraphs?\b', re.I),
+}
+SECTION_TITLES = {'calls': 'Calls (called programs)', 'copybooks': 'Copybooks', 'variables': 'Variables',
+                  'paragraphs': 'Paragraphs'}
+MAX_STRUCTURED_MEMBERS = 100
+# A full comparison (shared, only in A, only in B) is written only when the question asks
+# to compare or for exclusive members; "which appear in both" asks for the shared set only.
+FULL_COMPARISON_WORDS = re.compile(r'\bcompar(?:e|es|ed|ing|ison)\b|\bexclusive\b|\bdifferences?\b|'
+                                   r'\bdiffer\b|\bonly\s+in\b|\bunique\s+to\b|\bversus\b|\bvs\.?\b', re.I)
+
+
+def compared_table(recipe):
+    """Base table of a comparison recipe (through nested compares and selects)."""
+    while recipe.get('tool') in {'compare', 'select'}:
+        args = recipe.get('args', {})
+        recipe = args.get('left') if recipe.get('tool') == 'compare' else args.get('parent')
+        recipe = recipe or {}
+    return recipe.get('args', {}).get('table')
+
+
+def _collections(tools):
+    for eid, row in tools.evidence.items():
+        if (row.get('_artifact') == 'verified_collection_operation' and not row.get('relation')
+                and row.get('result_id') in tools.memory.get('collections', {})):
+            yield eid, row
+
+
+def _complete_page(row, request):
+    total, offset, returned = row['total_matches'], row['offset'], row['returned']
+    if offset != request.get('offset', 0):
+        return False
+    limit = request.get('limit')
+    expected = max(0, total - offset)
+    if limit is not None:
+        expected = min(limit, expected)
+    return returned == expected and returned <= MAX_STRUCTURED_MEMBERS
+
+
+def ranking_selection(request, tools, named_programs):
+    """The one executed result sorted as requested on a measured field, with every value."""
+    if not request or request.get('scope') != 'corpus' or request.get('output') != 'list':
+        return None
+    requested = normalize_order(request.get('order_by'))
+    if not isinstance(requested, str) or requested.lstrip('-').lower() in {'', 'name'}:
+        return None
+    found = {}
+    for eid, row in _collections(tools):
+        recipe = row['recipe']
+        executed = recipe['args'].get('order_by')
+        if not isinstance(executed, str) or not same_order(executed, requested):
+            continue
+        key = executed.lstrip('-')
+        members = row['member_rows']
+        if not members or any(field(m, key) is None for m in members) or not _complete_page(row, request):
+            continue
+        tables, owners = collection_scope(recipe)
+        if len(tables) != 1 or (named_programs and not named_programs <= owners):
+            continue
+        found[digest(recipe)] = (eid, row, next(iter(tables)), owners, executed)
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
+def render_ranking(selection):
+    eid, row, table, owners, executed = selection
+    key, descending = executed.lstrip('-'), executed.startswith('-')
+    unit = METRIC_DEFINITIONS.get(key, (key.replace('_', ' '),))[0]
+    lines = []
+    for position, member in enumerate(row['member_rows'], start=row['offset'] + 1):
+        name = member.get('name') or member.get('program') or '?'
+        value = field(member, key)
+        shown = f'{value:,}' if isinstance(value, int) and not isinstance(value, bool) else str(value)
+        owner = member.get('program')
+        where = f' ({owner})' if member.get('name') and owner and owner != name else ''
+        lines.append(f'{position}. {name}{where} — {shown} {unit}')
+    order = 'highest first' if descending else 'lowest first'
+    total, returned = row['total_matches'], row['returned']
+    scope = f'Top {returned} of {total}' if returned < total else f'All {total}'
+    return f'{scope}, ranked by {unit}, {order} [{eid}]\n\n' + '\n'.join(lines)
+
+
+def _program_order(named_programs, text):
+    upper = text.upper()
+    return sorted(named_programs, key=lambda p: (upper.find(p) if upper.find(p) >= 0 else len(upper) + 1, p))
+
+
+def _existing_compare(tools, table, operation, left, right):
+    for eid, row in _collections(tools):
+        recipe = row['recipe']
+        args = recipe.get('args', {})
+        if (recipe.get('tool') != 'compare' or args.get('operation') != operation
+                or args.get('field', 'name') != 'name' or compared_table(recipe) != table):
+            continue
+        sides = (collection_scope(args['left'])[1], collection_scope(args['right'])[1])
+        wanted = [({left}, {right})] + ([({right}, {left})] if operation == 'intersection' else [])
+        if sides in wanted and row['offset'] == 0 and row['returned'] == row['total_matches']:
+            return eid, row
+    return None
+
+
+def _run_compare(tools, table, operation, left, right, trace):
+    args = dict(table=table, left_value=left, right_value=right, operation=operation, limit=MAX_STRUCTURED_MEMBERS)
+    try:
+        result = tools.execute('compare_programs', dict(args))
+    except (ToolError, OSError, ValueError) as error:
+        trace.append({'tool': 'compare_programs', 'status': 'error', 'args': args, 'error': str(error)[:300],
+                      'by': 'structured_answer'})
+        return None
+    trace.append({'tool': 'compare_programs', 'status': 'ok', 'args': args, 'returned': result['returned'],
+                  'result_id': result['result_id'], 'by': 'structured_answer'})
+    row = tools.evidence[result['collection_evidence_id']]
+    if row['returned'] != row['total_matches']:
+        return None
+    return result['collection_evidence_id'], row
+
+
+def comparison_plan(request, question, named_programs):
+    """(left, right, tables) for a two-program set comparison that names its tables, else None."""
+    if (not request or request.get('scope') != 'corpus' or request.get('output') != 'list'
+            or request.get('collection_semantics') != 'set_comparison' or len(named_programs) != 2):
+        return None
+    text = ' '.join(t for t in (request.get('resolved_question'), question) if t)
+    if not FULL_COMPARISON_WORDS.search(text):
+        return None
+    tables = [t for t, pattern in COMPARED_TABLE_WORDS.items() if pattern.search(text)]
+    if not tables:
+        return None
+    left, right = _program_order(named_programs, text)
+    return left, right, tables
+
+
+def comparison_sections(plan, tools, trace):
+    left, right, tables = plan
+    sections = []
+    for table in tables:
+        parts = []
+        for operation, a, b, label in (('intersection', left, right, 'Shared'),
+                                       ('difference', left, right, f'Only in {left}'),
+                                       ('difference', right, left, f'Only in {right}')):
+            found = _existing_compare(tools, table, operation, a, b) or _run_compare(tools, table, operation, a, b, trace)
+            if found is None:
+                return None
+            parts.append((label, *found))
+        sections.append((table, parts))
+    return sections
+
+
+def render_comparison(plan, sections):
+    left, right, _ = plan
+    blocks = [f'Comparison of {left} and {right}']
+    for table, parts in sections:
+        lines = [SECTION_TITLES.get(table, table.capitalize())]
+        for label, eid, row in parts:
+            names = [str(m.get('name')) for m in row['member_rows']]
+            lines.append(f'- {label} ({len(names)}): {", ".join(names) if names else "none"} [{eid}]')
+        blocks.append('\n'.join(lines))
+    return '\n\n'.join(blocks)
+
+
+def structured_answer(question, request, tools, named_programs, trace, reviewed):
+    """(key, candidate, execution) when the system can write the whole answer, else None."""
+    selection = ranking_selection(request, tools, named_programs)
+    if selection is not None:
+        eid, row, table, owners, executed = selection
+        key = ('ranking', row['result_id'])
+        if key in reviewed:
+            return None
+        candidate = {'action': 'final', 'mode': 'technical', 'status': 'complete', 'result_id': row['result_id'],
+                     'collection_output': 'list', 'evidence_ids': [eid], 'answer': render_ranking(selection)}
+        execution = {'recipe': row['recipe'], 'table': table, 'programs': sorted(owners), 'order_by': executed,
+                     'exact_matching_records': row['total_matches'], 'offset': row['offset'],
+                     'returned': row['returned']}
+        return key, candidate, execution
+    plan = comparison_plan(request, question, named_programs)
+    if plan is None:
+        return None
+    key = ('comparison', plan[0], plan[1], tuple(plan[2]))
+    if key in reviewed:
+        return None
+    sections = comparison_sections(plan, tools, trace)
+    if sections is None:
+        return None
+    ids = [eid for _, parts in sections for _, eid, _ in parts]
+    candidate = {'action': 'final', 'mode': 'technical', 'status': 'complete', 'collection_output': 'list',
+                 'evidence_ids': ids, 'answer': render_comparison(plan, sections)}
+    execution = {'comparison': [{'table': table, 'set': label, 'evidence_id': eid,
+                                 'exact_matching_records': row['total_matches']}
+                                for table, parts in sections for label, eid, row in parts],
+                 'programs': [plan[0], plan[1]]}
+    return key, candidate, execution

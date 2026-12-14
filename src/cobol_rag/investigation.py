@@ -19,7 +19,9 @@ from cobol_rag.progress import emit as emit_progress, think as stream_thought
 from cobol_rag.investigation_protocol import decision_schema, tool_help, TOOL_SCHEMAS, TABLE_INFO, REQUEST, TOOL_BATCH_LIMIT, normalize_optional_nulls
 from cobol_rag.conversation_memory import reference_context
 from cobol_rag.investigation_context import prepare_prompt, source_spans, visible_source_addresses
-from cobol_rag.investigation_delivery import exact_collections, render_collection
+from cobol_rag.investigation_delivery import (COMPARED_TABLE_WORDS, compared_table, exact_collections,
+                                             render_collection, structured_answer)
+from cobol_rag.investigation_tools import same_order  # noqa: F401  (used by checks and tests)
 from cobol_rag.investigation_recovery import (ExplorationProgress, RetryProgress, evidence_progress, generation_repeated,
     OUTPUT_TRUNCATED, cited_source_context, recovery_source_evidence, source_preview_chars, outline_followups, source_address, source_row, source_window_already_read, unresolved_source_searches)
 from cobol_rag.activity_context import model_context, tool_context, source_preview
@@ -291,19 +293,6 @@ def canonical_order(value):
     if isinstance(value, str) and value.strip().lower() in {'alphabetical', 'alphabetically'}:
         return 'name'
     return normalize_order(value)
-
-
-def same_order(executed, requested):
-    """The executed ordering answers the requested one: same direction, and the same field
-    or one containing all the requested field's words (source_lines -> physical_source_lines)."""
-    from cobol_rag.investigation_tools import field_tokens
-    executed, requested = canonical_order(executed), canonical_order(requested)
-    if not (isinstance(executed, str) and isinstance(requested, str)):
-        return executed == requested
-    if executed.startswith('-') != requested.startswith('-'):
-        return False
-    done, asked = executed.lstrip('-'), requested.lstrip('-')
-    return done.lower() == asked.lower() or bool(field_tokens(asked)) and field_tokens(asked) <= field_tokens(done)
 
 
 def usable_request(request, entities=()):
@@ -1575,21 +1564,7 @@ def ranking_order_errors(texts, answer, order_by=None):
 
 
 # --- Comparisons must cover every table they ask about (14 Dec Q20: calls only) ---------
-COMPARED_TABLE_WORDS = {
-    'calls': re.compile(r'\bcalls\b|\bcallees?\b|\bcalled\s+programs?\b', re.I),
-    'copybooks': re.compile(r'\bcopy\s?-?books?\b', re.I),
-    'variables': re.compile(r'\bvariables?\b|\bdata\s+items?\b', re.I),
-    'paragraphs': re.compile(r'\bparagraphs?\b', re.I),
-}
-
-
-def compared_table(recipe):
-    """Base table of a comparison recipe (through nested compares and selects)."""
-    while recipe.get('tool') in {'compare', 'select'}:
-        args = recipe.get('args', {})
-        recipe = args.get('left') if recipe.get('tool') == 'compare' else args.get('parent')
-        recipe = recipe or {}
-    return recipe.get('args', {}).get('table')
+# COMPARED_TABLE_WORDS and compared_table live in investigation_delivery.
 
 
 def comparison_coverage_errors(texts, candidate, tools, request=None):
@@ -1857,29 +1832,47 @@ def answer_checks(question, candidate, tools, requirements, request=None):
 
 
 def deliver_exact_collection(question, request, requirements, tools, named_programs, budget, trace, reviewed):
-    """Check the original scope independently, then return only executor-rendered facts."""
+    """Check the original scope independently, then return only executor-rendered facts.
+
+    One exact collection is rendered as before. Otherwise a ranking or a two-program
+    comparison is written from the executed results (structured_answer). Either way the
+    model only checks the scope; anything incomplete or rejected returns None.
+    """
+    if budget.calls >= budget.maximum - budget.output_reserve or time.monotonic() >= budget.deadline:
+        return None
     selections = exact_collections(request, tools, named_programs)
-    if len(selections) != 1:
+    if len(selections) == 1:
+        selected = selections[0]
+        eid, row, table, owners, unit = selected
+        rid = row['result_id']
+        if rid in reviewed:
+            return None
+        key = rid
+        output = request['output']
+        contract = response_contract(question)
+        candidate = {'action': 'final', 'mode': 'technical', 'status': 'complete', 'result_id': rid,
+                     'collection_output': output, 'evidence_ids': [eid],
+                     'answer': render_collection(selected, output, count_only=contract.format == 'count')}
+        execution = {'recipe': row['recipe'], 'unit': unit, 'table': table,
+                     'programs': sorted(owners), 'exact_matching_records': row['total_matches']}
+        if output == 'list':
+            execution.update(offset=row['offset'], returned=row['returned'])
+        if row.get('jcl_coverage'):
+            execution['jcl_coverage'] = row['jcl_coverage']
+    else:
+        structured = structured_answer(question, request, tools, named_programs, trace, reviewed)
+        if structured is None:
+            return None
+        key, candidate, execution = structured
+        output = 'list'
+        rid = candidate.get('result_id')
+    errors = answer_checks(question, candidate, tools, requirements or [question], request)
+    if errors:
+        reviewed.add(key)
+        if isinstance(key, tuple):
+            trace.append({'status': 'structured_answer_failed_checks', 'kind': key[0], 'issues': errors[:5]})
         return None
-    selected = selections[0]
-    eid, row, table, owners, unit = selected
-    rid = row['result_id']
-    if rid in reviewed or budget.calls >= budget.maximum - budget.output_reserve or time.monotonic() >= budget.deadline:
-        return None
-    reviewed.add(rid)
-    output = request['output']
-    contract = response_contract(question)
-    candidate = {'action': 'final', 'mode': 'technical', 'status': 'complete', 'result_id': rid,
-                 'collection_output': output, 'evidence_ids': [eid],
-                 'answer': render_collection(selected, output, count_only=contract.format == 'count')}
-    if answer_checks(question, candidate, tools, requirements or [question], request):
-        return None
-    execution = {'recipe': row['recipe'], 'unit': unit, 'table': table,
-                 'programs': sorted(owners), 'exact_matching_records': row['total_matches']}
-    if output == 'list':
-        execution.update(offset=row['offset'], returned=row['returned'])
-    if row.get('jcl_coverage'):
-        execution['jcl_coverage'] = row['jcl_coverage']
+    reviewed.add(key)
     try:
         verdict = budget.call(
             'Verify ONLY whether this executed collection and rendered answer fully satisfy the ORIGINAL question. '
@@ -1902,7 +1895,8 @@ def deliver_exact_collection(question, request, requirements, tools, named_progr
     passed = isinstance(verdict, dict) and verdict.get('passed') is True and verdict.get('issues') == []
     emit_progress('review_result', 'Collection scope review completed.', phase='collection_scope_review', passed=passed)
     if passed:
-        trace.append({'status': 'exact_collection_delivered', 'result_id': rid, 'output': output})
+        trace.append({'status': 'exact_collection_delivered', 'result_id': rid, 'output': output,
+                      **({'structured': key[0]} if isinstance(key, tuple) else {})})
         return candidate
     trace.append({'status': 'exact_collection_scope_rejected', 'result_id': rid, 'review_response': verdict})
     return None

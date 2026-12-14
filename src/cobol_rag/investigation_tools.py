@@ -1,6 +1,7 @@
 """Read-only evidence primitives for the opt-in investigation workflow."""
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
@@ -56,25 +57,56 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:20]
 
 
-# Names the model uses for a measured field. Used only when the named field is not
-# in the rows (14 Dec: "source_lines desc" on metrics failed four times).
-ORDER_ALIASES = {
-    'physical_source_lines': ('source_lines', 'lines', 'line_count', 'total_lines', 'physical_lines',
-                              'code_lines', 'source_line_count', 'number_of_lines', 'lines_count'),
-    'mapa_loc': ('loc', 'lines_of_code'),
-    'source_procedure_paragraphs': ('paragraphs', 'paragraph_count', 'procedure_paragraphs'),
-}
-ORDER_ALIAS_OF = {alias: name for name, aliases in ORDER_ALIASES.items() for alias in aliases}
+# --- Field names as the model writes them (14 Dec: "source_lines desc" on metrics was
+# refused four times; the field is physical_source_lines) --------------------------------
+ORDER_WITH_DIRECTION = re.compile(r'(-?)\s*([A-Za-z_][\w.]*)\s+(asc|ascending|desc|descending)', re.I)
+FIELD_FILLER = {'count', 'number', 'num', 'total', 'of', 'the', 'value', 'field', 'no'}
+# Optional fields: absent from rows that lack the property, which is a valid empty
+# answer, not a misspelling to correct.
+OPTIONAL_FIELDS = {'target_variable', 'target_kind', 'target_resolution', 'needs_review', 'proven_unused',
+                   'review_source', 'review_proof_level', 'review_limitations'}
 
 
-def order_field(rows, name):
-    """The field to sort on: the name itself, else the measured field it stands for."""
-    if not rows or all(field(r, name) is not None for r in rows):
-        return name
-    target = ORDER_ALIAS_OF.get(str(name).lower())
-    if target and all(field(r, target) is not None for r in rows):
-        return target
-    return name
+def normalize_order(value):
+    """"field desc", "field DESCENDING" and "-field desc" become -field; "field asc" becomes
+    field. A leading - with asc contradicts itself and is returned unchanged."""
+    if not isinstance(value, str):
+        return value
+    value = value.strip()
+    match_ = ORDER_WITH_DIRECTION.fullmatch(value)
+    if not match_:
+        return value
+    minus, name, direction = match_.groups()
+    descending = direction.lower().startswith('desc')
+    if minus and not descending:
+        return value
+    return ('-' if descending else '') + name
+
+
+def field_tokens(name):
+    """Words of a field name, singular, without filler: line_count -> {line}."""
+    words = {w[:-1] if len(w) > 3 and w.endswith('s') else w
+             for w in re.split(r'[^a-z0-9]+', str(name).lower()) if w}
+    words -= FIELD_FILLER
+    if {'line', 'code'} <= words:          # lines_of_code is LOC
+        words = (words - {'line', 'code'}) | {'loc'}
+    return words
+
+
+def field_matches(name, candidates):
+    """Candidate fields the name can stand for: same name, then a field containing all of
+    its words, then a near-identical spelling. Several matches mean it is ambiguous."""
+    lowered = str(name).lower()
+    exact = [c for c in candidates if c.lower() == lowered]
+    if exact:
+        return exact
+    wanted = field_tokens(name)
+    if wanted:
+        containing = [c for c in candidates if wanted <= field_tokens(c)]
+        if containing:
+            return containing
+    by_lower = {c.lower(): c for c in candidates}
+    return [by_lower[c] for c in difflib.get_close_matches(lowered, list(by_lower), n=3, cutoff=0.85)]
 
 
 def field(row, path, default=None):
@@ -178,6 +210,7 @@ def compact(value, depth=0):
 class EvidenceTools:
     """Bounded session handles contain replay recipes, not whole inventories."""
     def __init__(self, config, memory=None):
+        self.field_corrections = {}
         self.config = config
         self.programs = tuple(artifacts.analyzed_programs())
         self.memory = deepcopy(memory or {'collections': {}, 'last_result_id': None})
@@ -532,6 +565,35 @@ class EvidenceTools:
             result.append(row)
         return result
 
+    def resolve_field(self, rows, name, use, every=False, strict=True):
+        """The row field a name means, or a ToolError listing the fields that exist.
+
+        every=True for sorting and comparing (each row needs a value), False for filters.
+        A unique correction is applied and reported in the result's field_corrections.
+        """
+        if not rows or not isinstance(name, str) or name in OPTIONAL_FIELDS:
+            return name
+        def present(key):
+            values = [field(r, key) for r in rows]
+            return all(v is not None for v in values) if every else any(v is not None for v in values)
+        if present(name):
+            return name
+        candidates = sorted({k for r in rows for k in r if not k.startswith('_')
+                             and isinstance(r.get(k), (str, int, float, bool)) and present(k)})
+        found = field_matches(name, candidates)
+        if len(found) == 1:
+            self.__dict__.setdefault('field_corrections', {})[name] = found[0]
+            return found[0]
+        if not found and not strict:
+            return name     # later checks give their specific error; see fields_hint
+        example = '-physical_source_lines' if 'physical_source_lines' in candidates else (
+            '-' + candidates[0] if candidates else '-name')
+        detail = (f' It could mean {", ".join(found)}; name one.' if found else '')
+        raise ToolError(f'Field {name} is unavailable in these rows.{detail} Fields here for {use}: '
+                        f'{", ".join(candidates[:25]) or "none"}.'
+                        + (f' Write order_by as the field name, with a leading - for descending (for example {example}).'
+                           if use == 'sorting' else ''))
+
     def evaluate(self, recipe, depth=0):
         if depth > 6:
             raise ToolError('Result reference nesting exceeded; issue a fresh query.')
@@ -625,7 +687,9 @@ class EvidenceTools:
         elif tool == 'compare':
             left, _ = self.evaluate(args['left'], depth + 1)
             right, _ = self.evaluate(args['right'], depth + 1)
-            key = args.get('field', 'name')
+            key = self.resolve_field(left + right, args.get('field', 'name'), 'comparing', every=True)
+            if key != args.get('field', 'name'):
+                args['field'] = key
             if any(field(r, key) is None for r in left + right):
                 raise ToolError('Comparison field unavailable.')
             a = {str(field(r, key)).upper() for r in left}
@@ -646,6 +710,9 @@ class EvidenceTools:
                     row[key] = row['name']
         else:
             raise ToolError('Invalid replay operation.')
+        for predicate in args.get('where', []):
+            if isinstance(predicate, dict) and isinstance(predicate.get('field'), str):
+                predicate['field'] = self.resolve_field(rows, predicate['field'], 'filters', strict=False)
         category_values = {key: {str(field(r, key)).casefold() for r in rows if field(r, key) is not None}
                            for key in ('call_type', 'command', 'classification')}
         schema_rows = rows
@@ -669,7 +736,9 @@ class EvidenceTools:
             if schema_rows and not present and key not in {'target_variable', 'target_kind', 'target_resolution'}:
                 hint = (' Use quality(programs) for reachability/unused findings, not paragraph inventory filters.'
                         if args.get('table') == 'paragraphs' else '')
-                raise ToolError(f'Field {key} is unavailable; inspect the table schema before filtering.' + hint)
+                fields = sorted({k for r in schema_rows for k in r if not k.startswith('_')})
+                raise ToolError(f'Field {key} is unavailable; inspect the table schema before filtering. '
+                                f'Fields here for filters: {", ".join(fields[:25])}.' + hint)
             if tool == 'query' and args.get('table') in {'variables', 'copybooks', 'paragraphs'} and predicate.get('field') == 'name':
                 values = predicate.get('value')
                 values = values if isinstance(values, list) else [values]
@@ -704,18 +773,23 @@ class EvidenceTools:
                         if matches:
                             hint = f' These are paragraph names: {matches}. Use flow_edges for entry/exit relationships or source(program, paragraph) for the body.'
                     raise ToolError(f'Invalid {predicate["field"]} category; recorded values: {sorted(allowed)}. Choose the correct table; COPY inclusions use copybooks.' + hint)
-            rows = [r for r in rows if match(r, predicate)]
-        order = args.get('order_by', 'name' if tool != 'select' else None)
+            try:
+                rows = [r for r in rows if match(r, predicate)]
+            except ToolError as error:
+                if 'unavailable' not in str(error) or not schema_rows:
+                    raise
+                fields = sorted({k for r in schema_rows for k in r if not k.startswith('_')})
+                raise ToolError(f'{error} Fields here for filters: {", ".join(fields[:25])}.') from None
+        order = normalize_order(args.get('order_by', 'name' if tool != 'select' else None))
         if order:
             descending = order.startswith('-')
-            order = order_field(rows, order[1:] if descending else order)
+            name = order[1:] if descending else order
+            resolved = self.resolve_field(rows, name, 'sorting', every=True)
+            if 'order_by' in args:
+                args['order_by'] = ('-' if descending else '') + resolved
+            order = resolved
             if rows and any(field(r, order) is None for r in rows):
-                sortable = sorted(k for k in rows[0] if not k.startswith('_')
-                                  and all(isinstance(r.get(k), (int, float, str)) and not isinstance(r.get(k), bool)
-                                          for r in rows))
-                raise ToolError(f'Ordering field {order} unavailable. Sortable fields here: {", ".join(sortable[:20])}. '
-                                'Write order_by as the field name, with a leading - for descending '
-                                '(for example -physical_source_lines), not "field desc".')
+                raise ToolError(f'Ordering field {order} unavailable: some rows have no value.')
             rows.sort(key=lambda r: (field(r, order), r.get('program', ''), r['_row_id']), reverse=descending)
         return rows, digest(rows)
 
@@ -1225,7 +1299,9 @@ class EvidenceTools:
             if type(offset) is not int or offset < 0 or type(limit) is not int or not 0 <= limit <= 100:
                 raise ToolError('offset must be nonnegative; limit is 0..100 (0 returns count only).')
             recipe = {'tool': tool, 'args': args}
+            self.field_corrections = {}
             rows, fingerprint = self.evaluate(recipe)
+            corrections = dict(self.field_corrections)
             shown = rows[offset:offset + limit]
             rid = digest((recipe, fingerprint, offset, limit))
             self.memory['collections'][rid] = {
@@ -1297,6 +1373,10 @@ class EvidenceTools:
                     'complete': summary['complete'], 'collection_evidence_id': self.register(summary),
                     'available_fields': sorted({k for r in rows[:20] for k in r if not k.startswith('_')}),
                     'rows': [{'evidence_id': self.register({**r, 'result_id': rid, 'relation': relation}), **r} for r in shown]}
+            if corrections:
+                result['field_corrections'] = {
+                    **corrections, 'note': 'These field names were not in the rows; the listed fields were used. '
+                                           'Use them in later calls.'}
             if tool == 'connections':
                 gaps = [{'program': program, 'artifact': artifact, 'status': status}
                         for program, statuses in summary['coverage'].items()

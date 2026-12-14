@@ -285,17 +285,73 @@ def test_metrics_sort_by_the_names_the_model_used(metrics):
     assert ordered(metrics, '-loc') == ['B', 'D', 'A', 'C']               # loc is the analyzer's count
 
 
-def test_an_unknown_sort_field_lists_the_sortable_fields(metrics):
+def test_an_unknown_sort_field_lists_the_fields_that_exist(metrics):
     with pytest.raises(ToolError) as raised:
         ordered(metrics, '-complexity')
     message = str(raised.value)
-    assert 'Sortable fields here' in message and 'physical_source_lines' in message and 'mapa_loc' in message
-    assert '-physical_source_lines' in message
+    assert 'Field complexity is unavailable in these rows' in message
+    assert 'physical_source_lines' in message and 'mapa_loc' in message and '-physical_source_lines' in message
 
 
-def test_requested_and_executed_orderings_match_through_aliases():
-    assert same_order('source_lines desc', '-physical_source_lines')
-    assert same_order('-lines', 'physical_source_lines desc')
-    assert not same_order('source_lines desc', 'physical_source_lines')    # direction differs
-    assert not same_order('-loc', '-physical_source_lines')                # different measurements
+def test_the_corrected_name_is_saved_and_reported(metrics):
+    call = normalize_decision(dict(action='tools', calls=[dict(tool='query', args=dict(
+        programs=list(SIZES), table='metrics', order_by='source_lines desc'))]), metrics)['calls'][0]
+    result = metrics.execute(call['tool'], call['args'])
+    assert result['field_corrections']['source_lines'] == 'physical_source_lines'
+    assert metrics.memory['collections'][result['result_id']]['recipe']['args']['order_by'] == '-physical_source_lines'
+    assert 'field_corrections' not in metrics.execute('query', dict(programs=list(SIZES), table='metrics',
+                                                                    order_by='-mapa_loc'))
+
+
+def test_requested_and_executed_orderings_match_through_field_words():
+    assert same_order('-physical_source_lines', 'source_lines desc')
+    assert same_order('-physical_source_lines', '-lines')
+    assert same_order('-mapa_loc', '-loc')
+    assert not same_order('physical_source_lines', 'source_lines desc')    # direction differs
+    assert not same_order('-physical_source_lines', '-loc')                # different measurements
     assert same_order('name', 'name asc') and not same_order('name', '-name')
+
+
+CALL_ROWS = {'A': [dict(name='X', call_type='CALL', target='X'), dict(name='Y', call_type='CICS LINK', target='Y')],
+             'B': [dict(name='X', call_type='CALL', target='X')]}
+
+
+@pytest.fixture
+def calls(monkeypatch):
+    monkeypatch.setattr('cobol_rag.investigation_tools.artifacts.analyzed_programs', lambda: ('A', 'B'))
+
+    def rows(self, program, table):
+        data = CALL_ROWS.get(program, []) if table == 'calls' else []
+        if table == 'metrics':
+            data = [dict(mapa_paragraphs=10, source_procedure_paragraphs=12)]
+        return [dict(r, program=program, _artifact=table, _row_id=f'{program}:{table}:{i}')
+                for i, r in enumerate(deepcopy(data))]
+
+    monkeypatch.setattr(EvidenceTools, 'rows', rows)
+    return EvidenceTools(AppConfig())
+
+
+def test_a_filter_field_is_resolved_and_an_unknown_one_lists_the_fields(calls):
+    result = calls.execute('query', dict(programs=['A'], table='calls', where=[dict(field='type', op='eq', value='CALL')]))
+    assert [r['name'] for r in result['rows']] == ['X'] and result['field_corrections']['type'] == 'call_type'
+    with pytest.raises(ToolError) as raised:
+        calls.execute('query', dict(programs=['A'], table='calls', where=[dict(field='zzz', op='eq', value='1')]))
+    assert 'Field zzz is unavailable' in str(raised.value) and 'call_type' in str(raised.value)
+
+
+def test_an_ambiguous_name_is_refused_with_its_choices(calls):
+    with pytest.raises(ToolError) as raised:
+        calls.execute('query', dict(programs=['A'], table='metrics', order_by='-paragraphs'))
+    assert 'It could mean mapa_paragraphs, source_procedure_paragraphs' in str(raised.value)
+
+
+def test_optional_fields_are_never_corrected(calls):
+    result = calls.execute('query', dict(programs=['A'], table='calls',
+                                         where=[dict(field='target_kind', op='eq', value='resolved_variable')]))
+    assert result['total_matches'] == 0 and 'field_corrections' not in result
+
+
+def test_a_comparison_field_is_resolved(calls):
+    result = calls.execute('compare_programs', dict(table='calls', left_value='A', right_value='B',
+                                                    operation='intersection', field='targets'))
+    assert [r['name'] for r in result['rows']] == ['X'] and result['field_corrections']['targets'] == 'target'

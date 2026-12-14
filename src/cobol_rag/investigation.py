@@ -285,43 +285,25 @@ def tool_view(result, limit=10000):
             'instruction': 'Inspect a narrower field or a smaller page; the result is too large.'}
 
 
-ORDER_WITH_DIRECTION = re.compile(r'(-?)\s*([A-Za-z_][\w.]*)\s+(asc|ascending|desc|descending)', re.I)
-
-
 def canonical_order(value):
-    """Normalize protocol aliases, not natural-language question patterns.
-
-    "field desc", "field DESC" and "-field desc" become -field; "field asc" becomes
-    field. A leading - with asc contradicts itself and is left for validation.
-    """
-    if not isinstance(value, str):
-        return value
-    value = value.strip()
-    alias = {'alphabetical': 'name', 'alphabetically': 'name'}.get(value.lower())
-    if alias:
-        return alias
-    match = ORDER_WITH_DIRECTION.fullmatch(value)
-    if match:
-        minus, name, direction = match.groups()
-        descending = direction.lower().startswith('desc')
-        if minus and not descending:
-            return value
-        return ('-' if descending else '') + name
-    return value
+    """Normalize protocol aliases and "field desc"/"field asc" forms, not question wording."""
+    from cobol_rag.investigation_tools import normalize_order
+    if isinstance(value, str) and value.strip().lower() in {'alphabetical', 'alphabetically'}:
+        return 'name'
+    return normalize_order(value)
 
 
-def same_order(left, right):
-    """Equal orderings, also when one names a measured field by a common alias."""
-    from cobol_rag.investigation_tools import ORDER_ALIAS_OF
-    left, right = canonical_order(left), canonical_order(right)
-    if not (isinstance(left, str) and isinstance(right, str)):
-        return left == right
-    if left.startswith('-') != right.startswith('-'):
+def same_order(executed, requested):
+    """The executed ordering answers the requested one: same direction, and the same field
+    or one containing all the requested field's words (source_lines -> physical_source_lines)."""
+    from cobol_rag.investigation_tools import field_tokens
+    executed, requested = canonical_order(executed), canonical_order(requested)
+    if not (isinstance(executed, str) and isinstance(requested, str)):
+        return executed == requested
+    if executed.startswith('-') != requested.startswith('-'):
         return False
-    def base(order):
-        name = order.lstrip('-')
-        return ORDER_ALIAS_OF.get(name.lower(), name)
-    return base(left) == base(right)
+    done, asked = executed.lstrip('-'), requested.lstrip('-')
+    return done.lower() == asked.lower() or bool(field_tokens(asked)) and field_tokens(asked) <= field_tokens(done)
 
 
 def usable_request(request, entities=()):

@@ -232,9 +232,40 @@ async function loadHealth() {
         const thinking = data.settings ? (data.settings.live_thinking || data.settings.llm_thinking ? ' · thinking on' : ' · thinking off') : '';
         const stale = version.restart_needed ? ` · RESTART NEEDED (${version.commit_on_disk} on disk)` : '';
         collectionLabel.textContent = `${data.collection} · ${data.embedding}${code}${thinking}${stale}`;
+        showThinkingSwitch(data.settings);
     } catch (error) {
         setStatus('offline', 'Offline');
         collectionLabel.textContent = 'API unavailable';
+    }
+}
+
+let liveThinking = null;
+
+function showThinkingSwitch(settings) {
+    const button = document.getElementById('btn-thinking');
+    if (!button || !settings || typeof settings.live_thinking !== 'boolean') return;
+    liveThinking = settings.live_thinking;
+    button.textContent = `Thinking: ${liveThinking ? 'on' : 'off'}`;
+    button.setAttribute('aria-pressed', String(liveThinking));
+    button.classList.toggle('active', liveThinking);
+}
+
+async function toggleThinking() {
+    const button = document.getElementById('btn-thinking');
+    if (liveThinking === null || !button) return;
+    button.disabled = true;
+    try {
+        const data = await apiFetch('/api/settings/thinking', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({enabled: !liveThinking}),
+        });
+        showThinkingSwitch(data.settings);
+        await loadHealth();
+    } catch (error) {
+        showModal('Thinking setting', `<p>${escapeHTML(error.message)}</p>`);
+    } finally {
+        button.disabled = false;
     }
 }
 

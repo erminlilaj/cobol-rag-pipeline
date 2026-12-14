@@ -10,6 +10,8 @@ git binary. Unknown values stay None; nothing here can fail a request.
 """
 from __future__ import annotations
 
+import threading
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -92,6 +94,7 @@ def settings_info(config):
     phases = list(getattr(llm, 'thinking_phases', ()) or ())
     return {
         'live_thinking': bool(getattr(llm, 'stream_thinking', False)),
+        'live_thinking_source': 'ui' if live_thinking_override() is not None else 'env',
         'llm_thinking': bool(getattr(llm, 'thinking', False)),
         'thinking_phases': 'all' if 'all' in phases else phases,
         'thinking_token_cap': getattr(llm, 'thinking_token_cap', None),
@@ -113,3 +116,33 @@ def label(version, settings):
     extension = settings.get('answer_extension_seconds')
     limit = f"{settings.get('timeout_seconds')}" + (f"+{extension}" if extension else '') + ' s'
     return f"code {code} · {thinking} · {settings.get('investigation_profile')} {limit}"
+
+
+# --- Live thinking switch from the UI ---------------------------------------------------
+# None keeps the .env value (COBOL_RAG_STREAM_THINKING). A UI choice lasts until it is
+# reset or the API restarts. A question already running keeps the setting it started with.
+_thinking_lock = threading.Lock()
+_live_thinking_override = None
+
+
+def set_live_thinking(enabled):
+    """True or False from the UI; None returns to the .env value."""
+    global _live_thinking_override
+    if enabled is not None and not isinstance(enabled, bool):
+        raise ValueError('enabled must be true, false or null')
+    with _thinking_lock:
+        _live_thinking_override = enabled
+    return enabled
+
+
+def live_thinking_override():
+    with _thinking_lock:
+        return _live_thinking_override
+
+
+def apply_overrides(config):
+    """The config with the UI's live-thinking choice applied, if any."""
+    override = live_thinking_override()
+    if override is None or config.llm.stream_thinking == override:
+        return config
+    return replace(config, llm=replace(config.llm, stream_thinking=override))

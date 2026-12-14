@@ -269,6 +269,13 @@ h1 {
     background: var(--accent-hover);
 }
 
+/* Live thinking switch: filled while on. */
+.secondary-btn.active {
+    border-color: var(--accent);
+    background: var(--accent-hover);
+    font-weight: 600;
+}
+
 .danger-btn {
     color: #ffe7e7;
     background: rgba(243, 107, 107, 0.12);

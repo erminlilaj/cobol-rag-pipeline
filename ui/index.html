@@ -74,6 +74,8 @@
                     </div>
                 </div>
                 <div class="header-actions">
+                    <button id="btn-thinking" type="button" class="btn secondary-btn compact" onclick="toggleThinking()"
+                            aria-pressed="false" title="Live model thinking for the next questions. Slower. Returns to the .env setting when the API restarts.">Thinking: …</button>
                     <button class="btn secondary-btn compact" onclick="downloadChat(false)">Download Chat</button>
                     <button class="btn secondary-btn compact" onclick="downloadChat(true)">Download + Debug</button>
                     <button class="btn secondary-btn compact" onclick="fetchIndexInfo()">Index Info</button>

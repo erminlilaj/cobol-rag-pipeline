@@ -142,3 +142,12 @@ test('the export names the code and settings that answered', () => {
     assert.ok(render({...withLabel, includeDebug: false}).includes(label));
     assert.ok(!render({...snapshot, includeDebug: false}).includes('code '));      // older answers: no label
 });
+
+test('the UI has a thinking switch wired to the settings endpoint', () => {
+    const fs = require('node:fs');
+    const html = fs.readFileSync(require('node:path').join(__dirname, '../ui/index.html'), 'utf8');
+    const app = fs.readFileSync(require('node:path').join(__dirname, '../ui/app.js'), 'utf8');
+    assert.match(html, /id="btn-thinking"[^>]*onclick="toggleThinking\(\)"/);
+    assert.match(app, /\/api\/settings\/thinking/);
+    assert.match(app, /enabled: !liveThinking/);
+});

@@ -149,7 +149,7 @@ class FeedbackRequest(BaseModel):
 
 @app.get("/api/health")
 def health() -> Any:
-    settings = load_config(CONFIG_PATH)
+    settings = runtime_info.apply_overrides(load_config(CONFIG_PATH))
     return {
         "status": "ok",
         "collection": settings.index.collection,
@@ -164,6 +164,17 @@ def health() -> Any:
         "settings": runtime_info.settings_info(settings),
     }
 
+class ThinkingRequest(BaseModel):
+    enabled: Optional[bool] = None
+
+
+@app.post("/api/settings/thinking")
+def set_thinking(req: ThinkingRequest) -> Any:
+    """Turn live thinking on or off for the next questions; null returns to the .env value."""
+    runtime_info.set_live_thinking(req.enabled)
+    return {"settings": runtime_info.settings_info(runtime_info.apply_overrides(load_config(CONFIG_PATH)))}
+
+
 @app.post("/api/chat")
 def chat(req: ChatRequest, request: Request) -> Any:
     owner = _request_session_id(request, req.session_id)
@@ -171,6 +182,13 @@ def chat(req: ChatRequest, request: Request) -> Any:
     if request_id and not owner:
         raise HTTPException(status_code=400, detail='Activity tracking requires a conversation ID.')
     session = get_chat_session(owner)
+    if not getattr(session, 'is_busy', lambda: False)():
+        # Only the live-thinking switch changes; the session keeps the rest of its config.
+        wanted = runtime_info.live_thinking_override()
+        if wanted is None:
+            wanted = load_config(CONFIG_PATH).llm.stream_thinking
+        if session.config.llm.stream_thinking != wanted:
+            session.config = replace(session.config, llm=replace(session.config.llm, stream_thinking=wanted))
     started = time.monotonic()
     try:
         with progress.track(owner, request_id):

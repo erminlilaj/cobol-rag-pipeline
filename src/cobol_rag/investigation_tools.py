@@ -56,6 +56,27 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:20]
 
 
+# Names the model uses for a measured field. Used only when the named field is not
+# in the rows (14 Dec: "source_lines desc" on metrics failed four times).
+ORDER_ALIASES = {
+    'physical_source_lines': ('source_lines', 'lines', 'line_count', 'total_lines', 'physical_lines',
+                              'code_lines', 'source_line_count', 'number_of_lines', 'lines_count'),
+    'mapa_loc': ('loc', 'lines_of_code'),
+    'source_procedure_paragraphs': ('paragraphs', 'paragraph_count', 'procedure_paragraphs'),
+}
+ORDER_ALIAS_OF = {alias: name for name, aliases in ORDER_ALIASES.items() for alias in aliases}
+
+
+def order_field(rows, name):
+    """The field to sort on: the name itself, else the measured field it stands for."""
+    if not rows or all(field(r, name) is not None for r in rows):
+        return name
+    target = ORDER_ALIAS_OF.get(str(name).lower())
+    if target and all(field(r, target) is not None for r in rows):
+        return target
+    return name
+
+
 def field(row, path, default=None):
     value = row
     for name in path.split('.'):
@@ -687,9 +708,14 @@ class EvidenceTools:
         order = args.get('order_by', 'name' if tool != 'select' else None)
         if order:
             descending = order.startswith('-')
-            order = order[1:] if descending else order
+            order = order_field(rows, order[1:] if descending else order)
             if rows and any(field(r, order) is None for r in rows):
-                raise ToolError(f'Ordering field {order} unavailable.')
+                sortable = sorted(k for k in rows[0] if not k.startswith('_')
+                                  and all(isinstance(r.get(k), (int, float, str)) and not isinstance(r.get(k), bool)
+                                          for r in rows))
+                raise ToolError(f'Ordering field {order} unavailable. Sortable fields here: {", ".join(sortable[:20])}. '
+                                'Write order_by as the field name, with a leading - for descending '
+                                '(for example -physical_source_lines), not "field desc".')
             rows.sort(key=lambda r: (field(r, order), r.get('program', ''), r['_row_id']), reverse=descending)
         return rows, digest(rows)
 

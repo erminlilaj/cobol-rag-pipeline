@@ -285,10 +285,43 @@ def tool_view(result, limit=10000):
             'instruction': 'Inspect a narrower field or a smaller page; the result is too large.'}
 
 
+ORDER_WITH_DIRECTION = re.compile(r'(-?)\s*([A-Za-z_][\w.]*)\s+(asc|ascending|desc|descending)', re.I)
+
+
 def canonical_order(value):
-    """Normalize protocol aliases, not natural-language question patterns."""
-    return {'alphabetical': 'name', 'alphabetically': 'name', 'name asc': 'name',
-            'name ascending': 'name', 'name desc': '-name'}.get(value, value)
+    """Normalize protocol aliases, not natural-language question patterns.
+
+    "field desc", "field DESC" and "-field desc" become -field; "field asc" becomes
+    field. A leading - with asc contradicts itself and is left for validation.
+    """
+    if not isinstance(value, str):
+        return value
+    value = value.strip()
+    alias = {'alphabetical': 'name', 'alphabetically': 'name'}.get(value.lower())
+    if alias:
+        return alias
+    match = ORDER_WITH_DIRECTION.fullmatch(value)
+    if match:
+        minus, name, direction = match.groups()
+        descending = direction.lower().startswith('desc')
+        if minus and not descending:
+            return value
+        return ('-' if descending else '') + name
+    return value
+
+
+def same_order(left, right):
+    """Equal orderings, also when one names a measured field by a common alias."""
+    from cobol_rag.investigation_tools import ORDER_ALIAS_OF
+    left, right = canonical_order(left), canonical_order(right)
+    if not (isinstance(left, str) and isinstance(right, str)):
+        return left == right
+    if left.startswith('-') != right.startswith('-'):
+        return False
+    def base(order):
+        name = order.lstrip('-')
+        return ORDER_ALIAS_OF.get(name.lower(), name)
+    return base(left) == base(right)
 
 
 def usable_request(request, entities=()):
@@ -1540,7 +1573,7 @@ def ranking_order_errors(texts, answer, order_by=None):
     unit = shared.pop()
     values = [(label, found[unit]) for label, found in items]
     if order_by and canonical_order(order_by) not in {'name', '-name'}:
-        descending = str(order_by).startswith('-')
+        descending = str(canonical_order(order_by)).startswith('-')
     elif DESCENDING_WORDS.search(wording + ' ' + answer) and not ASCENDING_WORDS.search(wording + ' ' + answer):
         descending = True
     elif ASCENDING_WORDS.search(wording + ' ' + answer) and not DESCENDING_WORDS.search(wording + ' ' + answer):
@@ -1789,7 +1822,7 @@ def answer_checks(question, candidate, tools, requirements, request=None):
             if any(p < start or (request.get('limit') and p >= start + request['limit'])
                    for g in groups.values() for p in g['positions']):
                 reasons.append('Requested page differs from the cited result. Select the requested offset and limit before answering; do not substitute a larger inventory.')
-            if request.get('order_by') and any(canonical_order(b.get('recipe', {}).get('args', {}).get('order_by', 'name')) != canonical_order(request['order_by']) for b in bundles):
+            if request.get('order_by') and any(not same_order(b.get('recipe', {}).get('args', {}).get('order_by', 'name'), request['order_by']) for b in bundles):
                 reasons.append('Requested ordering differs from the cited result; select with the requested order_by before answering.')
     if candidate.get('collection_output') == 'list' and cited_results:
         if not bundles:

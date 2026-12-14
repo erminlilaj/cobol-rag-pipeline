@@ -6,6 +6,8 @@
 3. "Shared and exclusive calls and copybooks" was answered with calls only, calling
    copybooks unverified although their comparison could be computed.
 4. A review wrote about 1,400 tokens (about 26 s) to check one answer.
+5. "Rank those 10 programs by source lines" failed: the model wrote order_by as
+   "source_lines desc" and "-physical_source_lines desc"; every sort was refused.
 """
 import os
 import time
@@ -234,3 +236,66 @@ def test_the_reviewer_is_asked_for_short_fields_and_a_long_review_still_counts()
     review = review_answer(budget, 'Review.', payload, [])
     assert 'Be brief' in budget.instructions[0] and 'at most 15 words' in budget.instructions[0]
     assert review['passed'] is True and budget.calls == 1          # guidance, never a re-request
+
+
+# 5. ------------------------------------------------------------------------
+
+from copy import deepcopy  # noqa: E402
+
+from cobol_rag.investigation import canonical_order, normalize_decision, same_order  # noqa: E402
+from cobol_rag.investigation_tools import EvidenceTools  # noqa: E402
+
+SIZES = {'A': (300, 250), 'B': (1200, 1000), 'C': (50, 40), 'D': (700, 600)}
+
+
+@pytest.fixture
+def metrics(monkeypatch):
+    monkeypatch.setattr('cobol_rag.investigation_tools.artifacts.analyzed_programs', lambda: tuple(SIZES))
+
+    def rows(self, program, table):
+        if table != 'metrics':
+            return []
+        lines, loc = SIZES[program]
+        return [dict(physical_source_lines=lines, mapa_loc=loc, program=program, _artifact=table,
+                     _row_id=f'{program}:{table}:0')]
+
+    monkeypatch.setattr(EvidenceTools, 'rows', rows)
+    return EvidenceTools(AppConfig())
+
+
+def test_sort_directions_written_as_words_are_normalized():
+    assert canonical_order('source_lines desc') == '-source_lines'
+    assert canonical_order('-physical_source_lines desc') == '-physical_source_lines'
+    assert canonical_order('mapa_loc DESCENDING') == '-mapa_loc'
+    assert canonical_order('name asc') == 'name' and canonical_order('name desc') == '-name'
+    assert canonical_order('alphabetical') == 'name' and canonical_order('-name') == '-name'
+    assert canonical_order('-name asc') == '-name asc'                    # contradictory: left for validation
+
+
+def ordered(tools, order_by):
+    call = normalize_decision(dict(action='tools', calls=[dict(tool='query', args=dict(
+        programs=list(SIZES), table='metrics', order_by=order_by))]), tools)['calls'][0]
+    return [r['program'] for r in tools.execute(call['tool'], call['args'])['rows']]
+
+
+def test_metrics_sort_by_the_names_the_model_used(metrics):
+    for order_by in ('source_lines desc', '-physical_source_lines desc', '-lines', 'line_count DESC'):
+        assert ordered(metrics, order_by) == ['B', 'D', 'A', 'C'], order_by
+    assert ordered(metrics, 'source_lines asc') == ['C', 'A', 'D', 'B']
+    assert ordered(metrics, '-loc') == ['B', 'D', 'A', 'C']               # loc is the analyzer's count
+
+
+def test_an_unknown_sort_field_lists_the_sortable_fields(metrics):
+    with pytest.raises(ToolError) as raised:
+        ordered(metrics, '-complexity')
+    message = str(raised.value)
+    assert 'Sortable fields here' in message and 'physical_source_lines' in message and 'mapa_loc' in message
+    assert '-physical_source_lines' in message
+
+
+def test_requested_and_executed_orderings_match_through_aliases():
+    assert same_order('source_lines desc', '-physical_source_lines')
+    assert same_order('-lines', 'physical_source_lines desc')
+    assert not same_order('source_lines desc', 'physical_source_lines')    # direction differs
+    assert not same_order('-loc', '-physical_source_lines')                # different measurements
+    assert same_order('name', 'name asc') and not same_order('name', '-name')

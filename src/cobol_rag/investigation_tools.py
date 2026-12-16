@@ -223,6 +223,11 @@ def compact(value, depth=0):
     return value
 
 
+# Corpus-wide JCL rows by (artifact root, table, programs). The analysis files do
+# not change while the API runs; a new corpus has a different key.
+CORPUS_JCL_CACHE = {}
+
+
 class EvidenceTools:
     """Bounded session handles contain replay recipes, not whole inventories."""
     def __init__(self, config, memory=None):
@@ -413,6 +418,44 @@ class EvidenceTools:
             if row['exec_source'] is None:
                 row['exec_source_limitation'] = 'Exact JCL source unavailable in the approved package. Do not quote reconstructed text.'
         return {**row, 'evidence_id': self.register(row)}
+
+    def corpus_jcl_rows(self, table):
+        """JCL rows of the whole analyzed library, without naming a program.
+
+        JCL facts are stored per linked program (jcl.file_io.json). jcl_jobs lists
+        every known job of the library, with the analyzed programs it runs; the
+        other jcl_* tables join the per-program rows. Read once per process.
+        """
+        base = artifacts.find_final_scripts_root()
+        key = (str(base), table, self.programs)
+        if key not in CORPUS_JCL_CACHE:
+            emit_progress('corpus_jcl', 'Reading the JCL library across all analyzed programs.',
+                          purpose='Built once and reused by later questions.')
+            known, linked, rows = set(), {}, []
+            for program in self.programs:
+                try:
+                    content = self.load(program, 'jcl.file_io.json').get('content', {})
+                except (ToolError, OSError, ValueError):
+                    continue
+                known.update(str(j) for j in content.get('known_jobs') or [] if j)
+                for job in content.get('matching_jobs') or []:
+                    if isinstance(job, dict) and job.get('job'):
+                        entry = linked.setdefault(str(job['job']), {k: v for k, v in job.items()
+                                                                      if k not in {'programs'}})
+                        entry.setdefault('linked_programs', set()).add(program)
+                if table != 'jcl_jobs' and content.get('has_jcl_linkage'):
+                    rows.extend(self.rows(program, table))
+            if table == 'jcl_jobs':
+                for job in sorted(known | set(linked)):
+                    entry = dict(linked.get(job, {}), job=job, name=job)
+                    entry['linked_programs'] = sorted(entry.get('linked_programs', ()))
+                    entry['linked_program_count'] = len(entry['linked_programs'])
+                    entry['_artifact'] = 'jcl.file_io.json'
+                    entry['_row_id'] = digest(('corpus_jcl_job', job))
+                    rows.append(entry)
+            CORPUS_JCL_CACHE.clear()  # One corpus at a time; a new run replaces it.
+            CORPUS_JCL_CACHE[key] = rows
+        return deepcopy(CORPUS_JCL_CACHE[key])
 
     def rows(self, program, table):
         program = str(program).upper()
@@ -695,9 +738,29 @@ class EvidenceTools:
                 rows.append(row)
         elif tool == 'query':
             programs = args.get('programs') or []
-            if not isinstance(programs, list) or not programs:
-                raise ToolError('query needs programs, for example ["PDCBVC"].')
-            rows = [r for p in dict.fromkeys(programs) for r in self.rows(p, args['table'])]
+            jcl = str(args.get('table', '')).startswith('jcl_')
+            if jcl and isinstance(programs, list) and programs and not any(
+                    str(p).upper() in self.programs for p in programs):
+                # 16 Dec: the model passed a job name (or "JCL") as the program.
+                # No analyzed program is named, so read the library and keep the
+                # named jobs; a name that is no job keeps the whole library.
+                library = self.corpus_jcl_rows(args['table'])
+                wanted = {str(p).upper() for p in programs}
+                named_jobs = [r for r in library if str(r.get('job', '')).upper() in wanted]
+                rows = named_jobs or library
+                args.pop('programs', None)
+                if named_jobs:
+                    args['where'] = [*args.get('where', []), {'field': 'job', 'op': 'in',
+                                                              'value': sorted(wanted)}]
+            elif not programs and jcl:
+                # 16 Dec: every JCL question began with query(jcl_jobs) and no
+                # program; the job library had no way in, so 6 of 9 failed.
+                rows = self.corpus_jcl_rows(args['table'])
+            elif not isinstance(programs, list) or not programs:
+                raise ToolError('query needs programs, for example ["PROGA"]. Only jcl_* tables '
+                                'may omit programs to read the whole JCL library.')
+            else:
+                rows = [r for p in dict.fromkeys(programs) for r in self.rows(p, args['table'])]
         elif tool == 'select':
             rows, _ = self.evaluate(args['parent'], depth + 1)
             if args['basis'] == 'displayed':
@@ -1366,11 +1429,18 @@ class EvidenceTools:
             }.get(table, 'Only the recorded facts and applied predicates in this collection are established.')
             if tool == 'query' and table and table.startswith('jcl_'):
                 summary['source_artifacts'] = ['jcl.file_io.json']
-                summary['programs'] = sorted({program.upper() for program in args['programs']})
+                summary['programs'] = sorted({program.upper() for program in args.get('programs') or []})
                 summary['evidence_scope'] = ('Recorded JCL links and DD evidence only. Known jobs counts the '
                     'analyzed JCL library, not jobs linked to the program. No matching rows does not prove '
                     'that a program never runs in JCL or that no JCL was supplied.')
                 summary['jcl_coverage'] = []
+                if not summary['programs']:
+                    summary['jcl_scope'] = 'whole JCL library'
+                    summary['evidence_scope'] = (
+                        'The whole analyzed JCL library. jcl_jobs lists every known job; linked_programs are '
+                        'the analyzed COBOL programs its steps run (empty: utilities or unanalyzed programs '
+                        'only). Other jcl_* rows cover steps that run analyzed programs; for every step of '
+                        'one job call jcl_details(jcl_scope="job") on one of its step rows.')
                 for program in summary['programs']:
                     content = self.load(program, 'jcl.file_io.json').get('content', {})
                     jobs = content.get('known_jobs')

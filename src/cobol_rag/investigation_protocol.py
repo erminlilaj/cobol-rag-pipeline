@@ -85,7 +85,7 @@ TOOL_SCHEMAS = {
         **PAGE}, ['program']),
     'jcl_details': obj({'evidence_id': S, 'jcl_scope': {'enum': ['step', 'job']}}, ['evidence_id']),
     'group_context': obj({'program': S, 'group': S, 'source_prefix': S}, ['program', 'group']),
-    'query': obj(QUERY, ['programs', 'table']),
+    'query': obj(QUERY, ['table']),  # programs: required except for jcl_* (whole library)
     'select': obj({'result_id': S, 'basis': {'enum': ['collection', 'displayed']},
                    'where': QUERY['where'], 'order_by': S, **PAGE}, ['result_id', 'basis']),
     'compare': obj({'left_id': S, 'right_id': S, 'field': S,
@@ -132,6 +132,35 @@ def decision_schema():
     return schema
 
 
+def drop_unknown_fields(value, schema, path=''):
+    """Remove fields a closed schema does not define; return (value, dropped paths).
+
+    16 Dec: reviewers added fields nobody asked for (an "evidence" note beside
+    passed/issues) and the whole answer was discarded as review_protocol_invalid.
+    The verdict lives in passed, issues and source_claim_checks, which stay
+    untouched; only undefined keys go, and every one is reported.
+    """
+    dropped = []
+    if isinstance(value, dict) and isinstance(schema, dict):
+        props = schema.get('properties', {})
+        if schema.get('additionalProperties') is False:
+            for key in [k for k in value if k not in props]:
+                dropped.append(path + key)
+            value = {k: v for k, v in value.items() if k in props}
+        for key, spec in props.items():
+            if key in value:
+                value[key], inner = drop_unknown_fields(value[key], spec, path + key + '.')
+                dropped += inner
+    elif isinstance(value, list) and isinstance(schema, dict) and isinstance(schema.get('items'), dict):
+        items = []
+        for item in value:
+            item, inner = drop_unknown_fields(item, schema['items'], path + '[].')
+            items.append(item)
+            dropped += inner
+        value = items
+    return value, sorted(set(dropped))
+
+
 def normalize_optional_nulls(value, schema):
     """Omit invalid optional null metadata and an empty optional role list.
 
@@ -171,7 +200,7 @@ def tool_help():
         lines.append(name + '(' + ', '.join(fields) + ')')
     lines.extend(['inventory lists analyzed PROGRAMS, not files. For a corpus-wide count of analyzed source members, call files with limit=0 and omit programs. The unit is source members per program, including recorded copybook members; do not call it a distinct physical-file or program count.',
                   'connections reads the published corpus graph without guessing a program list. Each row has kind, source, target, program, evidence and source_artifact. Filter kind=program_call for cross-program call topology or kind=jcl_exec for job-step execution; DD edges are separate. Missing artifact coverage blocks global absence claims.',
-                  'query reads a table for explicit programs; limit:0 counts, limit:N pages.',
+                  'query reads a table for explicit programs; limit:0 counts, limit:N pages. jcl_* tables may omit programs to read the whole JCL library: query(table=jcl_jobs) lists every known job and the analyzed programs it runs; query(table=jcl_steps, where job=X) lists its steps.',
                   'For JCL questions, query jcl_jobs, jcl_steps, jcl_datasets, jcl_reads, jcl_writes, jcl_sysout, jcl_unknowns, or jcl_deletes for the named program. To list datasets assigned to steps executing a program, use the single jcl_datasets table, not a comparison of step, read and write results. These are linked job-step records, not a complete inventory of every supplied JCL member. Preserve job, step, DD and source provenance; do not infer dataset direction from DD presence alone.',
                   'flow_edges(programs) lists program-wide static CFG edges; paginate if incomplete. flow_edges(programs,paragraph,direction) restricts to incoming/outgoing edges of one paragraph. Do not use an empty paragraph for a whole-program question.',
                   'source_outline(program, verbs optional, terms optional) locates recorded procedure paragraphs and line ranges. Arithmetic verbs locate computations even when business identifiers are Italian. Read matching source before explaining behavior; an outline is navigation, not proof of an execution path.',

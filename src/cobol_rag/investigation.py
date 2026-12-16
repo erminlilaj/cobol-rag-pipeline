@@ -16,7 +16,7 @@ from cobol_rag.investigation_tools import EvidenceTools, ToolError, EntityTypeMi
 from cobol_rag.progress import emit as emit_progress, think as stream_thought
 
 
-from cobol_rag.investigation_protocol import decision_schema, tool_help, TOOL_SCHEMAS, TABLE_INFO, REQUEST, TOOL_BATCH_LIMIT, normalize_optional_nulls
+from cobol_rag.investigation_protocol import decision_schema, tool_help, TOOL_SCHEMAS, TABLE_INFO, REQUEST, TOOL_BATCH_LIMIT, normalize_optional_nulls, drop_unknown_fields
 from cobol_rag.conversation_memory import reference_context
 from cobol_rag.investigation_context import prepare_prompt, source_spans, visible_source_addresses
 from cobol_rag.investigation_delivery import (COMPARED_TABLE_WORDS, compared_table, exact_collections,
@@ -103,7 +103,9 @@ When a complete call inventory has total_matches=0, answer that no matching
 external calls are recorded in that exact caller/target scope. Do not turn a
 verified empty result into a generic failure or claim global nonexistence.
 JCL evidence uses jcl_jobs, jcl_steps, jcl_datasets, jcl_reads, jcl_writes,
-jcl_sysout, jcl_unknowns and jcl_deletes. A JCL EXEC PGM step invokes a program; two
+jcl_sysout, jcl_unknowns and jcl_deletes. Without a named program, query these
+tables with no programs to read the whole JCL library: query(table=jcl_jobs) lists
+every job, query(table=jcl_steps, where job=X) the steps of job X. A JCL EXEC PGM step invokes a program; two
 programs in consecutive steps do not thereby call each other. An imported JCL
 library is not itself program linkage. Report uncertain DD access as uncertain.
 For empty JCL results use jcl_coverage: distinguish no analyzed jobs, unknown
@@ -966,6 +968,8 @@ def review_answer(budget, instructions, payload, trace):
         contract['anyOf'] = [{'required': ['requested_call_relation']},
                              {'required': ['requested_call_relations']}]
     validator = Draft202012Validator(contract)
+    rejection_validator = Draft202012Validator(
+        {**contract, 'required': [r for r in contract['required'] if r != 'source_claim_checks']})
     named_endpoints = question_named_endpoints(payload)
     # Keep exact executor contracts for local checks, but do not send thousands
     # of identical corpus-scope names in every reviewer envelope.
@@ -1092,6 +1096,20 @@ def review_answer(budget, instructions, payload, trace):
                     for role in ('callers', 'targets'):
                         if role != subject and relation.get(role) == []:
                             relation.pop(role)
+            if isinstance(review, dict):
+                review, dropped_fields = drop_unknown_fields(review, contract)
+                if dropped_fields:
+                    trace.append({'reviewer_unknown_fields_dropped': dropped_fields})
+            rejection = (isinstance(review, dict) and review.get('passed') is False
+                         and isinstance(review.get('issues'), list) and any(
+                             isinstance(i, str) and i.strip() for i in review['issues']))
+            if semantic_checks and rejection and not review.get('source_claim_checks'):
+                # 16 Dec: rejections without (or with empty) claim checks were
+                # discarded as protocol errors, killing the repair. A rejection
+                # with stated issues is a complete verdict; only approval needs
+                # the per-claim checks.
+                review = {k: v for k, v in review.items() if k != 'source_claim_checks'}
+                trace.append({'reviewer_rejection_without_claim_checks': True})
             checks = review.get('source_claim_checks') if isinstance(review, dict) else None
             if semantic_checks and isinstance(checks, list):
                 # A check category nobody requested made the whole review invalid
@@ -1108,8 +1126,9 @@ def review_answer(budget, instructions, payload, trace):
                         review.setdefault('repair', 'answer')
                     trace.append({'reviewer_extra_checks_dropped': sorted({str(c.get('check')) for c in extra}),
                                   'unsupported_kept_as_issues': len(unsupported)})
-            errors = [e.message for e in validator.iter_errors(review)]
-            if not errors and semantic_checks:
+            check_free = rejection and semantic_checks and 'source_claim_checks' not in review
+            errors = [e.message for e in (rejection_validator if check_free else validator).iter_errors(review)]
+            if not errors and semantic_checks and not check_free:
                 covered = {check['check'] for check in review.get('source_claim_checks', [])}
                 missing = [check for check in semantic_checks if check not in covered]
                 if missing:

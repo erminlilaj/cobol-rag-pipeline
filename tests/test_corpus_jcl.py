@@ -84,8 +84,8 @@ def test_the_library_is_read_once_per_process(tools):
 
 
 def test_other_tables_still_need_programs(tools):
-    with pytest.raises(ToolError, match='Only jcl_'):
-        tools.execute('query', {'table': 'calls'})
+    with pytest.raises(ToolError, match='may omit'):
+        tools.execute('query', {'table': 'variables'})
 
 
 def test_a_named_program_still_scopes_jcl(tools):

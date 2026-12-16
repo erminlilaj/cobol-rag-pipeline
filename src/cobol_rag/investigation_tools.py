@@ -135,12 +135,32 @@ def field(row, path, default=None):
     return value
 
 
+# 16 Dec: "programs with more than 2000 lines" had no way to be expressed.
+COMPARISONS = {'gt': lambda a, b: a > b, 'gte': lambda a, b: a >= b,
+               'lt': lambda a, b: a < b, 'lte': lambda a, b: a <= b}
+FILTER_OPS = ('eq', 'neq', 'in', 'contains', *COMPARISONS)
+OP_ALIASES = {'>': 'gt', '>=': 'gte', '<': 'lt', '<=': 'lte', '=': 'eq', '==': 'eq', '!=': 'neq',
+              'ne': 'neq', 'ge': 'gte', 'le': 'lte', 'greater_than': 'gt', 'less_than': 'lt',
+              'greater_or_equal': 'gte', 'less_or_equal': 'lte'}
+
+
+def number(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    try:
+        return float(str(value).strip())
+    except ValueError:
+        return None
+
+
 def match(row, predicate):
     key = predicate.get('field', '')
-    op = predicate.get('op', 'eq')
+    op = OP_ALIASES.get(predicate.get('op', 'eq'), predicate.get('op', 'eq'))
     wanted = predicate.get('value')
-    if not key or op not in {'eq', 'neq', 'in', 'contains'}:
-        raise ToolError('Filter needs field, op=eq|neq|in|contains, and value.')
+    if not key or op not in FILTER_OPS:
+        raise ToolError('Filter needs field, op=' + '|'.join(FILTER_OPS) + ', and value.')
     missing = object()
     actual = field(row, key, missing)
     if actual is missing and key not in {'target_variable', 'target_kind', 'target_resolution'}:
@@ -149,6 +169,12 @@ def match(row, predicate):
         # Optional call-target properties are absent on literal calls. Absence
         # is not a matching value; other rows may validly carry that property.
         return False
+    if op in COMPARISONS:
+        limit = number(wanted)
+        if limit is None:
+            raise ToolError(f'A {op} filter compares numbers; give a numeric value.')
+        value = number(actual)
+        return value is not None and COMPARISONS[op](value, limit)
     normalize = lambda x: str(x).casefold()
     if op == 'contains':
         return normalize(wanted) in normalize(actual)
@@ -237,6 +263,8 @@ CACHED_TABLES = frozenset({'calls', 'copybooks', 'files', 'metrics', 'paragraphs
                            *(t for t in TABLES if t.startswith('jcl_'))})
 ROW_CACHE = {}
 ROW_CACHE_LIMIT = 12000
+# Tables a query may read for the whole corpus by omitting programs.
+CORPUS_TABLES = frozenset({'calls', 'copybooks', 'files', 'metrics', 'paragraphs', 'cics'})
 # describe(identifier) of a name that is not a program searched these tables of every
 # program. NAME_INDEX maps each recorded name to the (program, table) pairs holding it.
 DESCRIBE_TABLES = ('calls', 'copybooks', 'variables', 'paragraphs', 'files')
@@ -554,6 +582,14 @@ class EvidenceTools:
             return cached
         return deepcopy(cached)
 
+    def corpus_rows(self, program, table):
+        """Rows of one program for a corpus-wide query; a program without the artifact has none."""
+        try:
+            return self.rows(program, table)
+        except ToolError:
+            self.__dict__.setdefault('corpus_gaps', {}).setdefault(table, set()).add(program)
+            return []
+
     def read_rows(self, program, table):
         program = str(program).upper()
         root = self.root(program)
@@ -853,9 +889,15 @@ class EvidenceTools:
                 # 16 Dec: every JCL question began with query(jcl_jobs) and no
                 # program; the job library had no way in, so 6 of 9 failed.
                 rows = self.corpus_jcl_rows(args['table'])
+            elif not programs and args.get('table') in CORPUS_TABLES:
+                # 16 Dec: "how many programs have more than 2000 lines" needed every
+                # program named. These tables are cached per process, so the whole
+                # corpus is cheap to read after the first time.
+                rows = [r for p in self.programs for r in self.corpus_rows(p, args['table'])]
             elif not isinstance(programs, list) or not programs:
-                raise ToolError('query needs programs, for example ["PROGA"]. Only jcl_* tables '
-                                'may omit programs to read the whole JCL library.')
+                raise ToolError('query needs programs, for example ["PROGA"]. Only '
+                                + ', '.join(sorted(CORPUS_TABLES)) + ' and jcl_* tables may omit '
+                                'programs to read the whole corpus.')
             else:
                 rows = [r for p in dict.fromkeys(programs) for r in self.rows(p, args['table'])]
         elif tool == 'select':
@@ -1009,7 +1051,7 @@ class EvidenceTools:
         if recipe['tool'] != 'query' or args.get('table') != 'calls':
             return None
         target_filters = [p for p in args.get('where', []) if p.get('field') == 'target']
-        return {'edge': 'caller -> target', 'caller_scope': args['programs'],
+        return {'edge': 'caller -> target', 'caller_scope': args.get('programs') or 'all analyzed programs',
                 'target_filters': target_filters, 'filters': args.get('where', []),
                 'direction': 'incoming_to_target' if target_filters else 'outgoing_from_callers',
                 'absence_scope': 'Only this caller scope and these filters were checked; the reverse direction was not checked.'}
@@ -1179,6 +1221,9 @@ class EvidenceTools:
         if not isinstance(args, dict):
             raise ToolError('Tool arguments must be an object.')
         args = deepcopy(args)
+        for predicate in args.get('where') or []:
+            if isinstance(predicate, dict) and predicate.get('op') in OP_ALIASES:
+                predicate['op'] = OP_ALIASES[predicate['op']]  # '>' means gt
         try:
             validate_tool(tool, args)
         except ValueError as error:
@@ -1582,6 +1627,11 @@ class EvidenceTools:
                 result['limitations'] = summary['limitations']
             if 'jcl_coverage' in summary:
                 result['jcl_coverage'] = summary['jcl_coverage']
+            if tool == 'query' and not args.get('programs') and table in CORPUS_TABLES:
+                missing = sorted(self.__dict__.get('corpus_gaps', {}).get(table, ()))
+                result['corpus_scope'] = {'analyzed_programs': len(self.programs),
+                                          'programs_without_this_analysis': len(missing),
+                                          'examples_without_it': missing[:10]}
             if diagnostics:
                 result['filter_diagnostics'] = diagnostics
             if review_gaps:

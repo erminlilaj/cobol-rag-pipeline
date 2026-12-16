@@ -92,3 +92,43 @@ def test_a_new_corpus_generation_is_read_again(corpus, monkeypatch):
     corpus.clear()
     EvidenceTools(AppConfig()).rows('PROGA', 'calls')
     assert corpus == [('PROGA', 'calls')]
+
+
+# Numeric filters and corpus-wide queries (16 Dec: "more than 2000 lines").
+
+def metrics_corpus(monkeypatch, lines):
+    monkeypatch.setattr('cobol_rag.investigation_tools.artifacts.analyzed_programs', lambda: tuple(lines))
+    monkeypatch.setattr('cobol_rag.investigation_tools.artifacts.find_final_scripts_root', lambda: '/synthetic')
+
+    def read_rows(self, program, table):
+        if lines[program] is None:
+            raise investigation_tools.ToolError('Analysis gap')
+        return [dict(name=program, program=program, physical_source_lines=lines[program],
+                     _artifact='program.summary.json', _row_id=program)]
+    monkeypatch.setattr(EvidenceTools, 'read_rows', read_rows)
+    return EvidenceTools(AppConfig())
+
+
+@pytest.mark.parametrize('op, value, expected', [('gt', 2000, ['PROGB']), ('>', '2000', ['PROGB']),
+                                                 ('lte', 1500, ['PROGA']), ('gte', 1500, ['PROGB'])])
+def test_numeric_filters_over_the_whole_corpus(monkeypatch, op, value, expected):
+    tools = metrics_corpus(monkeypatch, {'PROGA': 900, 'PROGB': 2500, 'PROGC': None})
+    result = tools.execute('query', {'table': 'metrics',
+                                     'where': [{'field': 'physical_source_lines', 'op': op, 'value': value}]})
+    assert [r['program'] for r in result['rows']] == expected
+    assert result['corpus_scope'] == {'analyzed_programs': 3, 'programs_without_this_analysis': 1,
+                                      'examples_without_it': ['PROGC']}
+
+
+def test_a_comparison_needs_a_number(monkeypatch):
+    tools = metrics_corpus(monkeypatch, {'PROGA': 900})
+    with pytest.raises(investigation_tools.ToolError, match='compares numbers'):
+        tools.execute('query', {'table': 'metrics', 'where': [{'field': 'physical_source_lines',
+                                                                'op': 'gt', 'value': 'many'}]})
+
+
+def test_the_decision_schema_accepts_comparisons():
+    from jsonschema import Draft202012Validator
+    from cobol_rag.investigation_protocol import TOOL_SCHEMAS
+    args = {'table': 'metrics', 'limit': 0, 'where': [{'field': 'physical_source_lines', 'op': 'gt', 'value': 2000}]}
+    assert not list(Draft202012Validator(TOOL_SCHEMAS['query']).iter_errors(args))

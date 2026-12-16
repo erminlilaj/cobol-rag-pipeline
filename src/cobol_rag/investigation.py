@@ -12,7 +12,7 @@ import json
 import re
 import time
 
-from cobol_rag.investigation_tools import EvidenceTools, ToolError, EntityTypeMismatch, TABLES, compact, digest
+from cobol_rag.investigation_tools import FILTER_OPS, OP_ALIASES, EvidenceTools, ToolError, EntityTypeMismatch, TABLES, compact, digest
 from cobol_rag.progress import emit as emit_progress, think as stream_thought
 
 
@@ -515,8 +515,9 @@ def normalize_decision(decision, tools):
                 if isinstance(predicate, dict) and 'field' not in predicate and not any(k in predicate for k in ('op', 'operator', 'value', 'values')):
                     for key, value in predicate.items():
                         op = 'eq'
-                        if isinstance(value, dict) and len(value) == 1 and next(iter(value)) in {'eq', 'neq', 'in', 'contains'}:
+                        if isinstance(value, dict) and len(value) == 1 and OP_ALIASES.get(next(iter(value)), next(iter(value))) in FILTER_OPS:
                             op, value = next(iter(value.items()))
+                            op = OP_ALIASES.get(op, op)
                         predicates.append({'field': key, 'op': op, 'value': value})
                 elif isinstance(predicate, dict):
                     # Equivalent infix spelling {property: operator, value: x}.
@@ -524,11 +525,13 @@ def normalize_decision(decision, tools):
                     properties = set(predicate) - {'field', 'op', 'operator', 'value', 'values'}
                     if 'field' not in predicate and len(properties) == 1 and 'value' in predicate:
                         property_name = next(iter(properties))
-                        if predicate[property_name] in ('eq', 'neq', 'in', 'contains'):
+                        if OP_ALIASES.get(predicate[property_name], predicate[property_name]) in FILTER_OPS:
                             predicate['field'] = property_name
                             predicate['op'] = predicate.pop(property_name)
                     if 'operator' in predicate and 'op' not in predicate:
                         predicate['op'] = predicate.pop('operator')
+                    if predicate.get('op') in OP_ALIASES:
+                        predicate['op'] = OP_ALIASES[predicate['op']]
                     if 'values' in predicate and 'value' not in predicate:
                         values = predicate.pop('values')
                         predicate['value'] = values[0] if predicate.get('op') == 'eq' and isinstance(values, list) and len(values) == 1 else values

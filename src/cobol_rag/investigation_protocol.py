@@ -57,7 +57,8 @@ REQUEST = obj({'resolved_question': S,
     'call_relations': {'type': 'array', 'items': CALL_RELATION, 'minItems': 1,
                        'description': 'Separate explicitly requested relationship dimensions, such as incoming AND outgoing. Omit call_relation when using this list.'}},
     ['resolved_question', 'output', 'limit'])
-FILTER = obj({'field': S, 'op': {'type': 'string', 'enum': ['eq', 'neq', 'in', 'contains']},
+FILTER = obj({'field': S, 'op': {'type': 'string', 'enum': ['eq', 'neq', 'in', 'contains', 'gt', 'gte', 'lt', 'lte'],
+                                  'description': 'gt/gte/lt/lte compare numbers, e.g. physical_source_lines gt 2000.'},
               'value': {'type': ['string', 'number', 'boolean', 'array', 'null']}}, ['field', 'op', 'value'])
 PAGE = {'offset': {'type': 'integer', 'minimum': 0}, 'limit': {'type': 'integer', 'minimum': 0, 'maximum': 100}}
 QUERY = {'programs': STRINGS, 'table': {'type': 'string', 'enum': list(TABLE_INFO)},
@@ -200,7 +201,7 @@ def tool_help():
         lines.append(name + '(' + ', '.join(fields) + ')')
     lines.extend(['inventory lists analyzed PROGRAMS, not files. For a corpus-wide count of analyzed source members, call files with limit=0 and omit programs. The unit is source members per program, including recorded copybook members; do not call it a distinct physical-file or program count.',
                   'connections reads the published corpus graph without guessing a program list. Each row has kind, source, target, program, evidence and source_artifact. Filter kind=program_call for cross-program call topology or kind=jcl_exec for job-step execution; DD edges are separate. Missing artifact coverage blocks global absence claims.',
-                  'query reads a table for explicit programs; limit:0 counts, limit:N pages. jcl_* tables may omit programs to read the whole JCL library: query(table=jcl_jobs) lists every known job and the analyzed programs it runs; query(table=jcl_steps, where job=X) lists its steps.',
+                  'query reads a table for explicit programs; limit:0 counts, limit:N pages. For the whole corpus omit programs on calls, copybooks, files, metrics, paragraphs or cics, e.g. query(table=metrics, where physical_source_lines gt 2000, limit=0) counts programs over 2000 lines. jcl_* tables may omit programs to read the whole JCL library: query(table=jcl_jobs) lists every known job and the analyzed programs it runs; query(table=jcl_steps, where job=X) lists its steps.',
                   'For JCL questions, query jcl_jobs, jcl_steps, jcl_datasets, jcl_reads, jcl_writes, jcl_sysout, jcl_unknowns, or jcl_deletes for the named program. To list datasets assigned to steps executing a program, use the single jcl_datasets table, not a comparison of step, read and write results. These are linked job-step records, not a complete inventory of every supplied JCL member. Preserve job, step, DD and source provenance; do not infer dataset direction from DD presence alone.',
                   'flow_edges(programs) lists program-wide static CFG edges; paginate if incomplete. flow_edges(programs,paragraph,direction) restricts to incoming/outgoing edges of one paragraph. Do not use an empty paragraph for a whole-program question.',
                   'source_outline(program, verbs optional, terms optional) locates recorded procedure paragraphs and line ranges. Arithmetic verbs locate computations even when business identifiers are Italian. Read matching source before explaining behavior; an outline is navigation, not proof of an execution path.',

@@ -4,6 +4,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import time
 import re
 from collections import Counter
 from copy import deepcopy
@@ -226,6 +227,60 @@ def compact(value, depth=0):
 # Corpus-wide JCL rows by (artifact root, table, programs). The analysis files do
 # not change while the API runs; a new corpus has a different key.
 CORPUS_JCL_CACHE = {}
+
+# 16 Dec: corpus scans took 36-76 s each (describe of an unknown name, callers,
+# rankings) and every select/compare on their result ran them again. Rows of the
+# tables those scans read are kept for the life of the process, keyed by the corpus
+# generation (registry path and mtime): a pipeline re-run gives a new key. Large
+# per-variable tables and raw source are not kept.
+CACHED_TABLES = frozenset({'calls', 'copybooks', 'files', 'metrics', 'paragraphs', 'cics',
+                           *(t for t in TABLES if t.startswith('jcl_'))})
+ROW_CACHE = {}
+ROW_CACHE_LIMIT = 12000
+# describe(identifier) of a name that is not a program searched these tables of every
+# program. NAME_INDEX maps each recorded name to the (program, table) pairs holding it.
+DESCRIBE_TABLES = ('calls', 'copybooks', 'variables', 'paragraphs', 'files')
+NAME_INDEX = {}
+WARM_STATUS = {'state': 'not_started'}
+
+
+def corpus_generation():
+    base = artifacts.find_final_scripts_root()
+    if not base:
+        return None
+    try:
+        stamp = (Path(base) / 'corpus.registry.json').stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    return (str(base), stamp)
+
+
+def warm_corpus(config):
+    """Build the name index and the corpus-wide call, metric and JCL rows once.
+
+    Runs in a background thread at API start so the first describe, callers or
+    ranking question does not pay for the corpus scan. Never raises.
+    """
+    started = time.monotonic()
+    WARM_STATUS.update(state='running', started=time.time())
+    try:
+        tools = EvidenceTools(config)
+        if not tools.programs or corpus_generation() is None:
+            WARM_STATUS.update(state='no_corpus')
+            return
+        tools.name_index()
+        for program in tools.programs:
+            for table in ('calls', 'metrics'):
+                try:
+                    tools.rows(program, table)
+                except (ToolError, OSError, ValueError):
+                    pass
+        tools.corpus_jcl_rows('jcl_jobs')
+        WARM_STATUS.update(state='ready', programs=len(tools.programs),
+                           seconds=round(time.monotonic() - started, 1))
+    except Exception as error:  # noqa: BLE001 - a failed warm-up only costs speed
+        WARM_STATUS.update(state='failed', error=str(error)[:200],
+                           seconds=round(time.monotonic() - started, 1))
 
 
 class EvidenceTools:
@@ -457,7 +512,49 @@ class EvidenceTools:
             CORPUS_JCL_CACHE[key] = rows
         return deepcopy(CORPUS_JCL_CACHE[key])
 
+    def generation(self):
+        if '_generation' not in self.__dict__:
+            self._generation = corpus_generation()
+        return self._generation
+
+    def name_index(self):
+        """Every recorded name of DESCRIBE_TABLES -> {(program, table)}, built once."""
+        key = (self.generation(), self.programs)
+        if key not in NAME_INDEX:
+            emit_progress('corpus_index', 'Indexing recorded names across all analyzed programs.',
+                          purpose='Built once and reused by later questions.')
+            index, gaps = {}, []
+            for program in self.programs:
+                for table in DESCRIBE_TABLES:
+                    try:
+                        rows = self.rows(program, table)
+                    except ToolError as error:
+                        gaps.append({'program': program, 'table': table, 'error': str(error)})
+                        continue
+                    for row in rows:
+                        name = str(row.get('name', '')).upper()
+                        index.setdefault(name, set()).add((program, table))
+                        if table == 'files':
+                            index.setdefault(Path(name).stem, set()).add((program, table))
+            NAME_INDEX.clear()
+            NAME_INDEX[key] = (index, gaps)
+        return NAME_INDEX[key]
+
     def rows(self, program, table):
+        program = str(program).upper()
+        if table not in CACHED_TABLES:
+            return self.read_rows(program, table)
+        key = (self.generation(), program, table)
+        cached = ROW_CACHE.get(key)
+        if cached is None:
+            cached = self.read_rows(program, table)
+            while len(ROW_CACHE) >= ROW_CACHE_LIMIT:
+                ROW_CACHE.pop(next(iter(ROW_CACHE)))
+            ROW_CACHE[key] = deepcopy(cached)
+            return cached
+        return deepcopy(cached)
+
+    def read_rows(self, program, table):
         program = str(program).upper()
         root = self.root(program)
         if table in {'files', 'source', 'paragraphs'}:
@@ -1269,8 +1366,16 @@ class EvidenceTools:
                 return result
             matches, paragraphs, gaps = [], [], []
             programs = list(args.get('programs') or self.programs)
+            wanted = None
+            if not args.get('programs'):
+                # Read only the programs and tables that record this name.
+                index, index_gaps = self.name_index()
+                wanted = index.get(identifier, set())
+                gaps = list(index_gaps)
             for program in programs:
-                for table in ('calls', 'copybooks', 'variables', 'paragraphs', 'files'):
+                for table in DESCRIBE_TABLES:
+                    if wanted is not None and (program, table) not in wanted:
+                        continue
                     try:
                         rows = self.rows(program, table)
                     except ToolError as error:

@@ -8,6 +8,7 @@ import pytest
 
 from cobol_rag.config import AppConfig, InvestigationConfig
 from cobol_rag.investigation import investigate, tool_view, normalize_decision
+from cobol_rag.investigation_tools import ROW_CACHE
 from cobol_rag.investigation_tools import EvidenceTools, ToolError
 
 
@@ -251,6 +252,7 @@ def test_copybook_review_join_preserves_unknown_and_proof(monkeypatch):
             raise ToolError('Analysis unavailable')
         return deepcopy(books)
     monkeypatch.setattr(tools, 'load', missing_review)
+    ROW_CACHE.clear()  # The artifacts changed; a running API keys this by corpus generation.
     assert all('needs_review' not in r for r in tools.rows('A', 'copybooks'))
 
 

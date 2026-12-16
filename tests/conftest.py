@@ -21,3 +21,12 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if item.nodeid in KNOWN_LEGACY_FAILURES:
             item.add_marker(pytest.mark.xfail(reason=REASON, strict=True))
+
+
+@pytest.fixture(autouse=True)
+def _fresh_corpus_caches():
+    """Process-wide corpus caches must not carry synthetic rows from one test to the next."""
+    from cobol_rag import investigation_tools as tools
+    for cache in (tools.ROW_CACHE, tools.NAME_INDEX, tools.CORPUS_JCL_CACHE):
+        cache.clear()
+    yield

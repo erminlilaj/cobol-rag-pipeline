@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 import re
 import threading
 import time
@@ -19,7 +20,7 @@ from pydantic import BaseModel
 from cobol_rag.chat import ChatSession
 from cobol_rag import progress
 from cobol_rag.config import load_config
-from cobol_rag import runtime_info
+from cobol_rag import investigation_tools, runtime_info
 from cobol_rag.index import collection_count, open_index
 from cobol_rag.loaders import LoaderError, load_path
 from cobol_rag.observability import (
@@ -34,7 +35,32 @@ from cobol_rag.reset import apply_reset_plan, build_reset_plan
 from cobol_rag.retrieve import clear_retrieval_cache, retrieve as retrieve_documents
 from cobol_rag.sync import apply_sync_plan, build_sync_plan
 
-app = FastAPI(title="COBOL RAG API")
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> Any:
+    try:
+        start_corpus_warmup()
+    except Exception:  # noqa: BLE001 - warm-up only affects speed
+        pass
+    yield
+
+
+app = FastAPI(title="COBOL RAG API", lifespan=lifespan)
+
+
+def start_corpus_warmup() -> None:
+    """Index the analyzed corpus in the background once per process (16 Dec: 36-76 s scans).
+
+    COBOL_RAG_WARM_CORPUS=0 turns it off; questions then build the same caches on first use.
+    """
+    if os.environ.get("COBOL_RAG_WARM_CORPUS", "1").strip() == "0":
+        investigation_tools.WARM_STATUS.update(state="disabled")
+        return
+    if investigation_tools.WARM_STATUS.get("state") != "not_started":
+        return
+    investigation_tools.WARM_STATUS.update(state="starting")
+    config = runtime_info.apply_overrides(load_config(CONFIG_PATH))
+    threading.Thread(target=investigation_tools.warm_corpus, args=(config,),
+                     name="corpus-warmup", daemon=True).start()
 
 
 @app.middleware("http")
@@ -162,6 +188,7 @@ def health() -> Any:
         "memory_enabled": settings.investigation.enabled and settings.investigation.memory_enabled,
         "version": runtime_info.version_info(),
         "settings": runtime_info.settings_info(settings),
+        "corpus_cache": dict(investigation_tools.WARM_STATUS),
     }
 
 class ThinkingRequest(BaseModel):

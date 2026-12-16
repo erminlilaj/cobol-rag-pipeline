@@ -1,0 +1,54 @@
+HOW TO CHECK THE [K] ANSWERS ON THE MAC MINI
+============================================
+Run these in Terminal on the Mac mini. Nothing is sent anywhere.
+
+First, once per Terminal window, tell the commands where your files are
+(put your real folders between the quotes):
+
+  COBOL="/path/to/cobol/programs"
+  COPY="/path/to/copybooks"
+  JCL="/path/to/jcl"
+
+Replace NAME with the name you are checking.
+
+Which programs CALL NAME?
+  grep -ril "CALL *['\"]NAME['\"]" "$COBOL"
+
+Which programs LINK or XCTL to NAME (CICS)?
+  grep -rilE "(LINK|XCTL).*PROGRAM *\( *['\"]?NAME" "$COBOL"
+
+What does program NAME call?
+  grep -inE "CALL *['\"]|EXEC CICS (LINK|XCTL)" "$COBOL"/NAME.*
+
+Which programs include copybook NAME?
+  grep -rilE "^.{6} +COPY +NAME" "$COBOL"
+
+Which copybooks does program NAME include?
+  grep -inE "^.{6} +COPY " "$COBOL"/NAME.*
+
+How many lines does program NAME have?
+  wc -l "$COBOL"/NAME.*
+
+How many programs have more than 2000 lines?
+  for f in "$COBOL"/*; do [ $(wc -l < "$f") -gt 2000 ] && echo "$f"; done | wc -l
+
+Which jobs run program NAME?
+  grep -rilE "EXEC +PGM=NAME\b" "$JCL"
+
+Steps of job NAME (with the program each runs):
+  grep -inE "^//[A-Z0-9#@$]+ +EXEC" "$JCL"/NAME*
+
+Which JCL uses dataset NAME (writer and reader: look at the DISP= on each line)?
+  grep -rin "DSN=NAME" "$JCL"
+
+Does program NAME use DB2?
+  grep -ic "EXEC SQL" "$COBOL"/NAME.*
+
+Where is variable NAME used in program PROG?
+  grep -in "NAME" "$COBOL"/PROG.*
+
+Notes
+- These search the raw files, so they are independent of the RAG analysis.
+  If the RAG and the search disagree, look at the lines: either the RAG is wrong
+  or the analysis missed something. Both are worth reporting.
+- Lines starting with * in column 7 are comments; ignore them in the results.

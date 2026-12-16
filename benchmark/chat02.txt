@@ -1,0 +1,41 @@
+CHAT 2 - B. Calls and dependencies (chat 2) — call graph and impact analysis
+======================================================================
+
+STEP 1 - FILL THESE NAMES (replace every {NAME} below with a real name):
+
+  {PCALL} = ______________    <- a program that CALLs at least 3 different programs
+  {PSUB} = ______________    <- a program called by at least 2 other programs
+  {EXT} = ______________    <- a CALL target that is not one of your analyzed programs (utility/runtime module)
+
+STEP 2 - Click "Clear Chat", then paste ONLY the block between the lines below
+        into "Paste questions" (one question per line, they run in order).
+
+------------------------- COPY FROM HERE -------------------------
+Which programs does {PCALL} call? Give the call type for each (CALL, LINK, XCTL).
+Which programs call {PSUB}?
+Which of those also call {PCALL}?
+In which paragraph of {PCALL} is each call made?
+What parameters does {PCALL} pass when it calls its first target?
+Is {EXT} an analyzed program? Which programs call it?
+If {PSUB} changed its parameter layout, which programs would be affected directly?
+Does {PSUB} call any other program?
+Which programs call both {PSUB} and {EXT}?
+Which program has the most distinct call targets?
+------------------------- COPY UNTIL HERE -------------------------
+
+STEP 3 - CHECK EACH ANSWER, write the score: 2 = correct and complete,
+         1 = partly right, 0 = wrong or invented.
+
+  Q 11 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 12 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 13 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 14 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 15 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 16 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 17 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis. Note: = its callers.
+  Q 18 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 19 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 20 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+
+  Total: ____ / 20
+

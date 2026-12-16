@@ -1,0 +1,42 @@
+CHAT 6 - F. Data flow (chat 6) — Pennington: data flow; the "trace variables across divisions" questions
+======================================================================
+
+STEP 1 - FILL THESE NAMES (replace every {NAME} below with a real name):
+
+  {PB} = ______________    <- a batch program run by a JCL step that reads and writes datasets
+  {VAR} = ______________    <- a variable in {PB} that is set in 2+ paragraphs and tested in an IF
+  {VAR2} = ______________    <- a variable in {PB} passed in CALL ... USING
+  {RED} = ______________    <- a REDEFINES item in {PB}
+
+STEP 2 - Click "Clear Chat", then paste ONLY the block between the lines below
+        into "Paste questions" (one question per line, they run in order).
+
+------------------------- COPY FROM HERE -------------------------
+Where is {VAR} declared in {PB}? Give level, PIC and line.
+In which paragraphs is {VAR} written?
+And where is it read or tested?
+What literal values are moved into {VAR}, and where?
+Where does the value of {VAR2} come from before {PB} passes it in the CALL?
+What does {RED} redefine, and what are the two layouts?
+Which variables in {PB} control the flow (used in IF, EVALUATE or PERFORM UNTIL)? Give 5.
+Does {VAR} feed {VAR2}, directly or through other variables?
+Which file record fields does {PB} write, and from which working-storage variables?
+Is {VAR} initialized in WORKING-STORAGE (VALUE clause) or only at run time?
+------------------------- COPY UNTIL HERE -------------------------
+
+STEP 3 - CHECK EACH ANSWER, write the score: 2 = correct and complete,
+         1 = partly right, 0 = wrong or invented.
+
+  Q 51 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 52 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 53 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 54 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 55 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis. Note: the writes before the call.
+  Q 56 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 57 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 58 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 59 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 60 [S] score: __   Open the source of the program and read the lines yourself.
+
+  Total: ____ / 20
+

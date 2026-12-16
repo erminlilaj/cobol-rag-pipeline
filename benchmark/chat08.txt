@@ -1,0 +1,47 @@
+CHAT 8 - H. Function and explanation (chat 8, run twice: thinking off and on) — Pennington: function
+======================================================================
+
+STEP 1 - FILL THESE NAMES (replace every {NAME} below with a real name):
+
+  {PB} = ______________    <- a batch program run by a JCL step that reads and writes datasets
+  {PC} = ______________    <- a CICS program that does LINK or XCTL with a COMMAREA
+  {PCALL} = ______________    <- a program that CALLs at least 3 different programs
+  {PSUB} = ______________    <- a program called by at least 2 other programs
+  {PSMALL} = ______________    <- a small program (the smallest is fine)
+  {CPY} = ______________    <- a copybook used by at least 3 programs
+  {FLAG} = ______________    <- an 88-level condition name in {PB} used in an IF or EVALUATE
+  {PARA} = ______________    <- a paragraph in {PB} PERFORMed from 2+ places
+  {JOB} = ______________    <- a JCL job with 3+ steps, one running an analyzed program
+
+STEP 2 - Click "Clear Chat", then paste ONLY the block between the lines below
+        into "Paste questions" (one question per line, they run in order).
+
+------------------------- COPY FROM HERE -------------------------
+What does {PB} do? Answer in 5–8 sentences.
+Explain paragraph {PARA} of {PB} step by step.
+What is the business purpose of {PC}, based on its code and comments?
+Summarize the main loop of {PB}: what it reads, what it decides, what it writes.
+Explain how {PCALL} and {PSUB} work together.
+Explain the role of {CPY}. What data does it describe?
+Walk me through what happens to one input record in {PB}, from READ to WRITE.
+What does {PB} do differently when {FLAG} is set?
+Explain {JOB} as a whole: what does each step do, and in what order?
+Explain {PSMALL} completely.
+------------------------- COPY UNTIL HERE -------------------------
+
+STEP 3 - CHECK EACH ANSWER, write the score: 2 = correct and complete,
+         1 = partly right, 0 = wrong or invented.
+
+  Q 71 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 72 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 73 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 74 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 75 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 76 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 77 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 78 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 79 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 80 [S] score: __   Open the source of the program and read the lines yourself.
+
+  Total: ____ / 20
+

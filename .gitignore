@@ -8,3 +8,7 @@ __pycache__/
 .env
 .codex
 eval/out/
+
+# Benchmark copies with real names stay on the Mac mini
+benchmark/*filled*
+benchmark/results*

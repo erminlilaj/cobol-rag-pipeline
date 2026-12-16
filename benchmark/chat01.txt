@@ -1,0 +1,40 @@
+CHAT 1 - A. Inventory and size (chat 1) — discovery basics
+======================================================================
+
+STEP 1 - FILL THESE NAMES (replace every {NAME} below with a real name):
+
+  {PB} = ______________    <- a batch program run by a JCL step that reads and writes datasets
+  {N} = 2000    <- 2000
+
+STEP 2 - Click "Clear Chat", then paste ONLY the block between the lines below
+        into "Paste questions" (one question per line, they run in order).
+
+------------------------- COPY FROM HERE -------------------------
+How many COBOL programs are analyzed in total?
+How many copybooks are there across the whole corpus? Count each copybook once.
+List the 10 largest programs by number of source lines, largest first, with their line counts.
+How many programs have more than {N} source lines?
+Which program is the smallest, and how many lines does it have?
+How many JCL jobs are in the library?
+How many programs use CICS commands?
+How many source lines does {PB} have, and how many paragraphs?
+List all programs.
+Which of them have names starting with the same first two letters as {PB}?
+------------------------- COPY UNTIL HERE -------------------------
+
+STEP 3 - CHECK EACH ANSWER, write the score: 2 = correct and complete,
+         1 = partly right, 0 = wrong or invented.
+
+  Q  1 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q  2 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q  3 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q  4 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q  5 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q  6 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q  7 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q  8 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q  9 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis. Note: the full list; a partial page is scored 1.
+  Q 10 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+
+  Total: ____ / 20
+

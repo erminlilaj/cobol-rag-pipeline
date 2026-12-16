@@ -1,0 +1,42 @@
+CHAT 4 - D. JCL, batch and datasets (chat 4) — jobs, steps, DDs, job-to-job links
+======================================================================
+
+STEP 1 - FILL THESE NAMES (replace every {NAME} below with a real name):
+
+  {PB} = ______________    <- a batch program run by a JCL step that reads and writes datasets
+  {JOB} = ______________    <- a JCL job with 3+ steps, one running an analyzed program
+  {STEP} = ______________    <- a step of {JOB} that runs an analyzed program
+  {DSN} = ______________    <- a dataset written by one job/step and read by another
+
+STEP 2 - Click "Clear Chat", then paste ONLY the block between the lines below
+        into "Paste questions" (one question per line, they run in order).
+
+------------------------- COPY FROM HERE -------------------------
+List the JCL jobs.
+Which steps does {JOB} have, and which program does each run?
+Which datasets does step {STEP} read, and which does it write?
+Where does that step's SYSOUT go? Give the DD name and the SYSOUT class.
+Which jobs run {PB}?
+In which job and step is {PB} executed, and with what PARM (if any)?
+Which job writes {DSN}, and which job or step reads it?
+Which JCL jobs run no analyzed COBOL program (utilities only)?
+Show the exact EXEC statement of step {STEP} in {JOB}.
+Which datasets does {PB} use whose access direction (read or write) could not be determined?
+------------------------- COPY UNTIL HERE -------------------------
+
+STEP 3 - CHECK EACH ANSWER, write the score: 2 = correct and complete,
+         1 = partly right, 0 = wrong or invented.
+
+  Q 31 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 32 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 33 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 34 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 35 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 36 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 37 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis. Note: the writer → dataset → reader link.
+  Q 38 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 39 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis. Note: exact source text.
+  Q 40 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+
+  Total: ____ / 20
+

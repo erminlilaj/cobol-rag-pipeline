@@ -1,0 +1,42 @@
+CHAT 5 - E. Control flow (chat 5) — Pennington: control flow
+======================================================================
+
+STEP 1 - FILL THESE NAMES (replace every {NAME} below with a real name):
+
+  {PB} = ______________    <- a batch program run by a JCL step that reads and writes datasets
+  {FLAG} = ______________    <- an 88-level condition name in {PB} used in an IF or EVALUATE
+  {PARA} = ______________    <- a paragraph in {PB} PERFORMed from 2+ places
+  {PGOTO} = ______________    <- a paragraph in {PB} that is the target of a GO TO
+
+STEP 2 - Click "Clear Chat", then paste ONLY the block between the lines below
+        into "Paste questions" (one question per line, they run in order).
+
+------------------------- COPY FROM HERE -------------------------
+In {PB}, from which paragraphs is {PARA} performed?
+Under what condition does {PB} reach {PGOTO}? Quote the condition.
+What is the first paragraph {PB} executes, and what does it perform next?
+Does {PB} contain a PERFORM … UNTIL loop? What ends it?
+List the control-flow edges leaving {PARA}.
+Which paragraphs in {PB} are never reached, according to the analysis?
+How does {PB} end: STOP RUN, GOBACK or EXIT PROGRAM, and in which paragraph?
+If {FLAG} is true, which paragraph runs next?
+Is any paragraph in {PB} reached by both PERFORM and GO TO?
+How many paragraphs does {PB} have in its PROCEDURE DIVISION?
+------------------------- COPY UNTIL HERE -------------------------
+
+STEP 3 - CHECK EACH ANSWER, write the score: 2 = correct and complete,
+         1 = partly right, 0 = wrong or invented.
+
+  Q 41 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 42 [S] score: __   Open the source of the program and read the lines yourself. Note: the IF/EVALUATE that leads to the GO TO.
+  Q 43 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 44 [S] score: __   Open the source of the program and read the lines yourself. Note: the UNTIL condition and the variable it changes.
+  Q 45 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 46 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis. Note: report the analysis's own limitation too.
+  Q 47 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 48 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 49 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 50 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+
+  Total: ____ / 20
+

@@ -1,0 +1,35 @@
+CHAT 9 - I. CICS and online (chat 9)
+======================================================================
+
+STEP 1 - FILL THESE NAMES (replace every {NAME} below with a real name):
+
+  {PC} = ______________    <- a CICS program that does LINK or XCTL with a COMMAREA
+
+STEP 2 - Click "Clear Chat", then paste ONLY the block between the lines below
+        into "Paste questions" (one question per line, they run in order).
+
+------------------------- COPY FROM HERE -------------------------
+Which programs use EXEC CICS LINK, and to which programs?
+Which programs use XCTL?
+Which programs does {PC} transfer control to, and with what COMMAREA length?
+Does {PC} SEND a map before it RECEIVEs one? In which paragraphs?
+Which programs are reached from {PC} by CALL, LINK or XCTL, two levels deep?
+Which CICS programs also do batch-style file I/O?
+Does {PC} issue SYNCPOINT or ROLLBACK?
+How many programs issue EXEC CICS RETURN with a TRANSID?
+------------------------- COPY UNTIL HERE -------------------------
+
+STEP 3 - CHECK EACH ANSWER, write the score: 2 = correct and complete,
+         1 = partly right, 0 = wrong or invented.
+
+  Q 81 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 82 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 83 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 84 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 85 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 86 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 87 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 88 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+
+  Total: ____ / 16
+

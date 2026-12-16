@@ -1,0 +1,41 @@
+CHAT 7 - G. State and error handling (chat 7) — Pennington: state
+======================================================================
+
+STEP 1 - FILL THESE NAMES (replace every {NAME} below with a real name):
+
+  {PB} = ______________    <- a batch program run by a JCL step that reads and writes datasets
+  {PC} = ______________    <- a CICS program that does LINK or XCTL with a COMMAREA
+  {VAR} = ______________    <- a variable in {PB} that is set in 2+ paragraphs and tested in an IF
+
+STEP 2 - Click "Clear Chat", then paste ONLY the block between the lines below
+        into "Paste questions" (one question per line, they run in order).
+
+------------------------- COPY FROM HERE -------------------------
+Which 88-level conditions does {PB} define on {VAR}'s group (or the nearest status field)?
+What does {PB} do when a file status is not successful? Name the paragraph.
+Which ABEND or error-return paths does {PB} have?
+What return code does {PB} set on error, and where?
+In {PC}, what happens when the CICS RESP is not NORMAL?
+Which CICS commands does {PC} issue?
+What does {PC} put in its COMMAREA before the LINK or XCTL?
+Which program receives that COMMAREA?
+Does {PC} use HANDLE CONDITION or RESP checking?
+Which maps or mapsets does {PC} send or receive?
+------------------------- COPY UNTIL HERE -------------------------
+
+STEP 3 - CHECK EACH ANSWER, write the score: 2 = correct and complete,
+         1 = partly right, 0 = wrong or invented.
+
+  Q 61 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 62 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 63 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 64 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 65 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 66 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 67 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 68 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 69 [S] score: __   Open the source of the program and read the lines yourself.
+  Q 70 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+
+  Total: ____ / 20
+

@@ -1,0 +1,42 @@
+CHAT 3 - C. Copybooks and shared data (chat 3)
+======================================================================
+
+STEP 1 - FILL THESE NAMES (replace every {NAME} below with a real name):
+
+  {PB} = ______________    <- a batch program run by a JCL step that reads and writes datasets
+  {PX} = ______________    <- first of two programs that share copybooks and a call target
+  {PY} = ______________    <- second of those two programs
+  {CPY} = ______________    <- a copybook used by at least 3 programs
+
+STEP 2 - Click "Clear Chat", then paste ONLY the block between the lines below
+        into "Paste questions" (one question per line, they run in order).
+
+------------------------- COPY FROM HERE -------------------------
+Which copybooks does {PB} include?
+Which programs include {CPY}?
+How many is that?
+Which copybooks do {PX} and {PY} both include?
+Which copybooks does {PX} include that {PY} does not?
+Compare {PX} and {PY}: shared and exclusive calls and copybooks.
+Which is the most-included copybook in the corpus?
+Are any copybooks of {PB} flagged for review as possibly unused? Which ones?
+In which division and section is {CPY} copied in {PB} (if {PB} includes it; otherwise in the first program that does)?
+Which variables in {PB} come from copybooks rather than the program itself? Give 5 examples with their copybook.
+------------------------- COPY UNTIL HERE -------------------------
+
+STEP 3 - CHECK EACH ANSWER, write the score: 2 = correct and complete,
+         1 = partly right, 0 = wrong or invented.
+
+  Q 21 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 22 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 23 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 24 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 25 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 26 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 27 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 28 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 29 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+  Q 30 [K] score: __   Exact answer. Check with a search in the source/JCL folder (see CHECKING.txt) or the analysis.
+
+  Total: ____ / 20
+

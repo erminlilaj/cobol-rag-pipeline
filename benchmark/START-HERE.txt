@@ -1,0 +1,22 @@
+COBOL UNDERSTANDING TEST - START HERE
+=====================================
+10 chats, 100 questions. Takes about one afternoon.
+
+1. Copy the 10 files chat01.txt ... chat10.txt, adding -filled to each name:
+     cd benchmark && for f in chat*.txt; do cp "$f" "${f%.txt}-filled.txt"; done
+   Work ONLY in the -filled copies. They are never pushed to GitHub (.gitignore).
+
+2. In each -filled file:
+   STEP 1  write a real name next to each {NAME}, then replace every {NAME}
+           in the questions with it (in TextEdit: Edit > Find > Find and Replace).
+   STEP 2  Clear Chat, paste the block between COPY FROM HERE / COPY UNTIL HERE
+           into "Paste questions", let it run.
+   STEP 3  check each answer and write the score. For [K] questions use the
+           commands in CHECKING.txt; for [S] read the source; [N] are traps.
+
+3. Export each chat as usual, then send me the -filled scores
+   (or just the totals) and the exports.
+
+Rules: don't rephrase questions, don't help the RAG. Chat 8 runs twice:
+once with Thinking off, once with Thinking on (switch in the header).
+README.md explains where every question comes from.

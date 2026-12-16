@@ -2087,10 +2087,34 @@ Your resolution will be checked against the original request.'''
     contract['properties']['conversational_reply'] = {'type': 'string', 'minLength': 1, 'maxLength': 500}
     contract['required'] = [*contract['required'], 'scope']
     focus = reference_context(memory)
-    return usable_request(budget.call(instructions, {'recent_conversation': history or '',
+    return keep_question_terms(question, usable_request(budget.call(instructions, {'recent_conversation': history or '',
                        'conversation_focus': focus,
                        'previous_verified_query': focus.get('result', {}).get('recipe') or None,
-                       'CURRENT QUESTION': question}, contract, reserve=3, phase='resolution'))
+                       'CURRENT QUESTION': question}, contract, reserve=3, phase='resolution')))
+
+
+# Numbers, quoted text and names written in capitals or with digits/hyphens.
+QUESTION_TERM = re.compile(r'"[^"\n]+"|(?<!\w)\'[^\'\n]+\'(?!\w)|\b(?=[\w-]*[\d-])[\w-]+\b|\b[A-Z][A-Z0-9_-]{2,}\b')
+
+
+def keep_question_terms(question, request):
+    """Never let the rewrite of a follow-up lose what the user named.
+
+    16 Dec: "how voce 4321 is calculated?" was rewritten as "How is the value
+    'voce' calculated in program X?"; the number that was the whole point was
+    gone, and the answer listed every value of the field instead. When the
+    rewrite drops a number, quoted text or name, the original wording is kept
+    next to it, so nothing the user wrote is lost downstream.
+    """
+    rewritten = (request or {}).get('resolved_question')
+    if not isinstance(rewritten, str) or not rewritten.strip():
+        return request
+    lowered = rewritten.casefold()
+    dropped = [t for t in dict.fromkeys(m.group(0).strip('\'"') for m in QUESTION_TERM.finditer(question))
+               if t and t.strip('-') and t.casefold() not in lowered]
+    if not dropped:
+        return request
+    return {**request, 'resolved_question': f'{rewritten.rstrip()} (original question: "{question.strip()}")'}
 
 
 def resolved_conversation(question, request, config):

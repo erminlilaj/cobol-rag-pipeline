@@ -531,10 +531,9 @@ function appendMessage(role, content, sources = [], metadata = null) {
     if (sources?.length) {
         const sourcesDiv = document.createElement('div');
         sourcesDiv.className = 'sources-box';
-        sourcesDiv.innerHTML = `<h4>Sources</h4><ul>${sources.map(source => {
-            const label = source.source_file || source.evidence_path || source.source_path || source.source_id || 'source';
-            const details = [source.chunk_type, source.paragraph, source.variable].filter(Boolean).join(' · ');
-            return `<li>${escapeHTML(label)}${details ? `<br><small>${escapeHTML(details)}</small>` : ''}</li>`;
+        sourcesDiv.innerHTML = `<h4>Sources</h4><ul>${ChatExport.groupSources(sources).map(group => {
+            const {title, details} = ChatExport.sourceLine(group);
+            return `<li>${escapeHTML(title)}${details ? `<br><small>${escapeHTML(details)}</small>` : ''}</li>`;
         }).join('')}</ul>`;
         contentDiv.appendChild(sourcesDiv);
     }

@@ -165,3 +165,15 @@ test('a rewritten follow-up shows what it was understood as, in clean exports to
         {role: 'assistant', content: 'PROGB.', timestamp: '10:02', metadata: {understood}}]});
     assert.ok(html.includes('Understood as:'));
 });
+
+test('records of one source file are shown once with their count', () => {
+    const {groupSources, sourceLine} = require('../ui/chat-export.js');
+    const sources = [...Array(60)].map((_, i) => ({evidence_path: 'dataflow.used_variables.json', variable: `VAR-${i % 8}`}));
+    sources.push({source_file: 'A.CBL', paragraph: 'MAIN'});
+    const groups = groupSources(sources);
+    assert.equal(groups.length, 2);
+    const line = sourceLine(groups[0]);
+    assert.equal(line.title, 'dataflow.used_variables.json (60 records)');
+    assert.match(line.details, /VAR-0, .*\+2 more$/);
+    assert.deepEqual(sourceLine(groups[1]), {title: 'A.CBL', details: 'MAIN'});
+});

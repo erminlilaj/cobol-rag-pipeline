@@ -2143,29 +2143,45 @@ def resolved_conversation(question, request, config):
 # model now reports what it searched for and did not find in a separate field,
 # and the system writes that sentence in one scoped form, so the prose carries
 # only what was found.
-NOT_FOUND_SCHEMA = {'type': 'array', 'maxItems': 8, 'items': {
-    'type': 'object', 'required': ['what', 'searched'], 'additionalProperties': False,
-    'properties': {'what': {'type': 'string', 'minLength': 1, 'description': 'What was looked for, at most 12 words.'},
-                   'searched': {'type': 'array', 'minItems': 1, 'items': {'type': 'string'},
-                                'description': 'Evidence IDs of the searches that found nothing.'}}}}
+# Any shape is accepted and normalized: a strict item schema made the model's
+# natural shapes (plain strings, one object) reject the whole answer (16 Dec).
+NOT_FOUND_SCHEMA = {'description': 'List of {"what": "<at most 12 words>", "searched": ["<evidence ID>", ...]}.'}
 NOT_FOUND_RULE = ('Never write in answer that something is absent, missing, never done or does not exist, '
                   'in any language. Put each such item in not_found with the evidence IDs of the searches '
                   'that found nothing; the system adds it, worded as not found in the searched evidence.')
 NOT_FOUND_TITLE = 'Searched for but not found in the checked evidence (this does not prove it is absent elsewhere):'
 
 
-def add_not_found(candidate, not_found, tools):
-    """Append the model's not-found items in one scoped wording, citing the searches."""
+def not_found_items(value):
+    """(what, ids) pairs from whatever shape the model used for not_found."""
+    if isinstance(value, (str, dict)):
+        value = [value]
     items = []
-    for item in not_found if isinstance(not_found, list) else []:
-        if not isinstance(item, dict) or not isinstance(item.get('what'), str) or not item['what'].strip():
-            continue
-        ids = [i for i in dict.fromkeys(item.get('searched') or []) if isinstance(i, str) and i in tools.evidence]
-        if ids:
-            items.append((' '.join(item['what'].split())[:160], ids))
+    for item in value if isinstance(value, list) else []:
+        if isinstance(item, str):
+            items.append((item, []))
+        elif isinstance(item, dict):
+            what = next((item[k] for k in ('what', 'item', 'description', 'text') if isinstance(item.get(k), str)), None)
+            ids = next((item[k] for k in ('searched', 'evidence_ids', 'evidence', 'ids') if k in item), [])
+            if what is None and len(item) == 1:
+                # {"<what>": [ids]} or {"searched": [...]} alone
+                key, ids = next(iter(item.items()))
+                what = None if key in ('searched', 'evidence_ids') else key
+            if isinstance(what, str):
+                items.append((what, ids if isinstance(ids, list) else [ids]))
+    return items
+
+
+def add_not_found(candidate, not_found, tools):
+    """Append the model's not-found items in one scoped wording, citing the searches it names."""
+    items = []
+    for what, ids in not_found_items(not_found):
+        what = ' '.join(str(what).split())[:160]
+        if what:
+            items.append((what, [i for i in dict.fromkeys(ids) if isinstance(i, str) and i in tools.evidence]))
     if not items or not isinstance(candidate.get('answer'), str):
         return candidate
-    lines = [f'- {what} [{", ".join(ids)}]' for what, ids in items]
+    lines = [f'- {what}' + (f' [{", ".join(ids)}]' if ids else '') for what, ids in items]
     candidate = dict(candidate, answer=candidate['answer'].rstrip() + '\n\n' + NOT_FOUND_TITLE + '\n' + '\n'.join(lines))
     listed = candidate.get('evidence_ids') if isinstance(candidate.get('evidence_ids'), list) else []
     candidate['evidence_ids'] = list(dict.fromkeys([*listed, *(i for _, ids in items for i in ids)]))

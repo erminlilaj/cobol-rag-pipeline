@@ -88,7 +88,7 @@ def test_not_found_items_are_appended_in_one_scoped_wording(tools):
                                {'what': 'uncited item', 'searched': ['E999']}], tools)
     assert NOT_FOUND_TITLE in candidate['answer']
     assert f'- error handling for write failures [{eid}]' in candidate['answer']
-    assert 'uncited item' not in candidate['answer']
+    assert '- uncited item\n' in candidate['answer'] + '\n'   # kept, without a made-up citation
     assert candidate['evidence_ids'] == [first, eid]
 
 
@@ -117,3 +117,21 @@ def test_partial_synthesis_offers_the_not_found_field_and_uses_it(tools, monkeyp
     assert candidate is not None, trace
     assert f'- SQL statements [{empty}]' in candidate['answer']
     assert empty in candidate['evidence_ids']
+
+
+@pytest.mark.parametrize('shape', [
+    ['SQL statements'],                                   # plain strings (16 Dec run)
+    'SQL statements',
+    {'what': 'SQL statements', 'searched': ['E1']},       # one object, not a list
+    [{'item': 'SQL statements', 'evidence_ids': ['E1']}],
+    [{'SQL statements': ['E1']}],
+])
+def test_any_not_found_shape_is_accepted_and_never_rejects_the_answer(tools, shape):
+    tools.register({'_artifact': 'query', 'total_matches': 0})
+    candidate = add_not_found({'answer': 'It reads a file [E1].', 'evidence_ids': ['E1']}, shape, tools)
+    assert '- SQL statements' in candidate['answer'] and candidate['evidence_ids'] == ['E1']
+
+
+def test_the_not_found_field_has_no_shape_the_model_can_fail():
+    from cobol_rag.investigation import NOT_FOUND_SCHEMA
+    assert set(NOT_FOUND_SCHEMA) == {'description'}

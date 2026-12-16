@@ -1225,6 +1225,35 @@ class EvidenceTools:
                 'returned': min(len(paths), 20), 'max_depth': depth_limit,
                 'limitation': 'Static may-dependencies from matching read/write sites, not proof of runtime feasibility or reaching definitions. At most 20 paths and 1000 search states per program; no path is not proof of no dependency. Inspect source conditions and declaration formats to explain behavior.'}
 
+    def paragraph_absence(self, program, paragraph, source_file, available):
+        """Citable proof that a named paragraph is not recorded in a program.
+
+        16 Dec: asked for a made-up paragraph, the lookup correctly found
+        nothing, but with nothing to cite the answer "it does not exist" was
+        refused as an unsupported claim, and the question failed.
+        """
+        if str(paragraph).upper() in {str(p).upper() for p in available}:
+            return None   # It exists; the rows were filtered for another reason.
+        row = {'_artifact': 'paragraph_absence', 'program': str(program).upper(), 'paragraph': paragraph,
+               'source_file': source_file, 'found': False, 'paragraphs_checked': len(available),
+               'scope': f'No paragraph with this exact name among the {len(available)} paragraphs '
+                        f'recorded in {source_file}. Cite this to say it does not exist in that program; '
+                        'it says nothing about other programs or copybooks.'}
+        return {'evidence_id': self.register(row), **row}
+
+    def values_from_result(self, ref):
+        """The distinct values of one field of a saved result, for an in filter."""
+        rid, key = ref.get('result_id'), ref.get('field')
+        if not isinstance(rid, str) or not isinstance(key, str) or not key or set(ref) - {'result_id', 'field'}:
+            raise ToolError('A value taken from a result is {"result_id": "<id>", "field": "<field>"}.')
+        rows, _ = self.evaluate(self.saved(rid)['recipe'])
+        values = list(dict.fromkeys(str(field(r, key)) for r in rows if field(r, key) is not None))
+        if not values:
+            available = sorted({k for r in rows[:20] for k in r if not str(k).startswith('_')})
+            raise ToolError(f'Result {rid} has no values in field {key}'
+                            + (f'; its fields are {", ".join(available)}.' if available else '; it is empty.'))
+        return values
+
     def saved(self, rid):
         saved = self.memory['collections'].get(rid)
         if saved is None:
@@ -1241,6 +1270,20 @@ class EvidenceTools:
         for predicate in args.get('where') or []:
             if isinstance(predicate, dict) and predicate.get('op') in OP_ALIASES:
                 predicate['op'] = OP_ALIASES[predicate['op']]  # '>' means gt
+            if isinstance(predicate, dict) and isinstance(predicate.get('value'), dict):
+                # 16 Dec: "which of those copybooks do other programs use" needed
+                # 22 names copied from the previous result; the model sent an
+                # empty list instead. The filter now takes them from the result.
+                if predicate.get('op') not in {'eq', 'in'}:
+                    raise ToolError('A filter value taken from a result needs op in.')
+                predicate['value'] = self.values_from_result(predicate['value'])
+                predicate['op'] = 'in'
+            if isinstance(predicate, dict) and predicate.get('op') == 'in' and predicate.get('value') == []:
+                # An empty list matches nothing, and 0 rows then read as an
+                # answer ("no other program uses them"). It is a request error.
+                raise ToolError(f'The in filter on {predicate.get("field")} has no values, so it would match '
+                                'nothing. List the names, or take them from an earlier result with value '
+                                '{"result_id": "<id>", "field": "<field>"}.')
         try:
             validate_tool(tool, args)
         except ValueError as error:
@@ -1772,6 +1815,9 @@ class EvidenceTools:
                     'requested_complete': not continuation_spans and not missing,
                     'continuation_spans': continuation_spans,
                     'past_recorded_end': bool(requested and min(requested) > source_bounds['last_recorded_line']),
+                    **({'absence': self.paragraph_absence(args['program'], args['paragraph'], filename,
+                                                          available_paragraphs)}
+                       if args.get('paragraph') and not rows else {}),
                     **({'paragraph_lookup': 'unavailable', 'available_paragraphs': available_paragraphs[:30],
                         'navigation': 'Use source_outline(program, verbs or terms) to find actual procedure locations; a division heading is not a paragraph.'}
                        if args.get('paragraph') and not rows else {}),

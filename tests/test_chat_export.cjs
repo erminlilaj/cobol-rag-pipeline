@@ -151,3 +151,17 @@ test('the UI has a thinking switch wired to the settings endpoint', () => {
     assert.match(app, /\/api\/settings\/thinking/);
     assert.match(app, /enabled: !liveThinking/);
 });
+
+test('a rewritten follow-up shows what it was understood as, in clean exports too', () => {
+    const {understoodText} = require('../ui/chat-export.js');
+    const understood = {question: 'Which of PROGA, PROGB is largest?', rewritten: true,
+        previous: {question: 'Which programs call SUBX?', total: 4, used_programs: 2}};
+    const text = understoodText(understood);
+    assert.ok(text.startsWith('Understood as: “Which of PROGA, PROGB is largest?”'));
+    assert.ok(text.includes('builds on your previous question “Which programs call SUBX?” (used its 2 programs)'));
+    assert.equal(understoodText({question: 'same', rewritten: false}), '');
+    assert.equal(understoodText(null), '');
+    const html = render({...snapshot, includeDebug: false, messages: [
+        {role: 'assistant', content: 'PROGB.', timestamp: '10:02', metadata: {understood}}]});
+    assert.ok(html.includes('Understood as:'));
+});

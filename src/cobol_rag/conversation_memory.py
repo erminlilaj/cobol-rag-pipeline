@@ -69,3 +69,35 @@ def reference_context(memory):
                 'instruction': 'The latest request is unresolved. Do not silently attach a follow-up to the previous successful topic; resolve the current request or ask for clarification.'}
     return {'version': 1, **verified,
             'instruction': 'Use only to resolve references. Replay the recipe or retrieve fresh evidence before making factual claims. Preserve partial coverage and displayed-page versus full-collection scope.'}
+
+
+def _plain(text):
+    return ' '.join(str(text or '').casefold().split()).rstrip(' .?!')
+
+
+def understood_summary(question, resolved, memory, used_previous=None):
+    """What the system took the question to mean, for the user to see under the answer.
+
+    16 Dec: a wrong reading of "them" or "that job" was visible only in the debug
+    trace. The rewritten question, and the earlier answer it builds on, are shown so
+    a wrong reading is caught at once. None when there was no resolution.
+    """
+    rewritten = (resolved or {}).get('resolved_question')
+    if not isinstance(rewritten, str) or not rewritten.strip():
+        return None
+    summary = {'question': rewritten.strip(), 'rewritten': _plain(rewritten) != _plain(question)}
+    memory = memory or {}
+    exchange = memory.get('last_exchange') or {}
+    saved = (memory.get('collections') or {}).get(memory.get('last_result_id')) or {}
+    if summary['rewritten'] and (exchange.get('question') or saved):
+        previous = {}
+        if exchange.get('question'):
+            previous['question'] = str(exchange['question'])[:300]
+        if saved:
+            subject = query_subject(saved.get('recipe', {}))
+            previous['total'] = saved.get('total')
+            previous['unit'] = subject.get('table')
+        if used_previous:
+            previous['used_programs'] = used_previous
+        summary['previous'] = previous
+    return summary

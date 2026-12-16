@@ -3052,6 +3052,11 @@ def answer_with_investigation(question, config, state=None, target_program=None,
                                'model_calls': budget.calls, 'tool_calls': result['tool_calls'], 'steps': result['trace'],
                                'token_usage': budget_token_usage(budget), 'model_events': getattr(budget, 'model_events', [])},
              'language_adapter': language_status}
+    from cobol_rag.conversation_memory import understood_summary
+    understood = understood_summary(original, resolved, getattr(state, 'investigation_memory', None),
+                                    getattr(tools, 'used_previous', None))
+    if understood:
+        debug['understood'] = understood
     mode = 'investigation' if technical and successful else 'conversational' if plan.route == 'conversational' else 'clarification'
     trace_id = legacy.write_answer_trace(config, legacy._trace_payload(
         question=original, answer=answer, sources=sources, route=plan.route, scope=scope, plan=plan,

@@ -94,6 +94,20 @@
         // removed; collapsed previews are for people, raw diagnostics for review.
         return `<details class="debug-panel${validation.passed === false ? ' rejected' : ''}"><summary><span>Debug details</span><small>${escape(status)} · ${evidence.length} evidence${traceId ? ` · trace ${escape(traceId.slice(0, 8))}` : ''}</small></summary><div class="debug-body">${overview}${warnings}${steps.length ? fold(`Execution timeline (${steps.length} steps)`, `<div class="debug-scroll">${timeline}</div>`) : ''}${evidence.length ? fold(`Evidence by file (${groups.size} groups · ${evidence.length} records)`, `<div class="debug-scroll">${sources}</div>`) : ''}${candidate}${extras}${fold('Full raw diagnostics — complete, unchanged values', `<p class="debug-muted">Intermediate candidates are not verified answers. Evidence may be excerpted by the API. Sensitive code may be present.</p><pre class="debug-raw">${escape(JSON.stringify(raw))}</pre>`)}</div></details>`;
     }
+    // What the system took a follow-up to mean (16 Dec). Only shown when the question was rewritten.
+    function understoodText(understood) {
+        if (!understood || !understood.rewritten || typeof understood.question !== 'string') return '';
+        let text = `Understood as: \u201c${understood.question}\u201d`;
+        const previous = understood.previous;
+        if (previous && (previous.question || previous.total != null)) {
+            text += ' \u00b7 builds on your previous question';
+            if (previous.question) text += ` \u201c${previous.question}\u201d`;
+            if (previous.used_programs != null) text += ` (used its ${previous.used_programs} programs)`;
+            else if (previous.total != null) text += ` (${previous.total} results)`;
+        }
+        return text;
+    }
+
     function render({messages, sessionId, startedAt, exportedAt, timezone, includeDebug, pending = 0, running = false}) {
         const sections = messages.map((message, index) => {
             const sourceList = [...new Map((message.sources || []).map(source => [JSON.stringify([source.program,
@@ -101,15 +115,16 @@
             const sources = sourceList.map(source => `<li>${escape(
                 source.source_file || source.evidence_path || source.source_path || source.source_id || 'Source'
             )}${source.program ? ` — ${escape(source.program)}` : ''}</li>`).join('');
+            const understood = understoodText(message.metadata?.understood ?? message.metadata?.debug?.understood);
             const runtime = message.metadata?.runtime;
             const runtimeText = runtime ? `${runtimeSummary(runtime)}. Model: ${runtime.llm ?? 'unavailable'}; embedding: ${runtime.embedding ?? 'unavailable'}; collection: ${runtime.collection ?? 'unavailable'}; server completed: ${runtime.completed_at ?? 'unavailable'}${typeof runtime.label === 'string' ? `; ${runtime.label}` : ''}` : '';
             // Debug-free exports never serialize the metadata object.
             const debug = includeDebug && message.metadata
                 ? debugView(message.metadata.debug || {status: 'available'}, message.metadata.trace_id, message.metadata) : '';
-            return `<section><h2>${index + 1}. ${message.role === 'user' ? 'You' : 'AI'}</h2><p class="meta">${escape(message.timestamp)}</p><div class="answer">${escape(message.content)}</div>${sources ? fold(`Sources (${sourceList.length} unique)`, `<ul>${sources}</ul>`) : ''}${runtimeText ? `<p class="meta">${escape(runtimeText)}</p>` : ''}${debug}</section>`;
+            return `<section><h2>${index + 1}. ${message.role === 'user' ? 'You' : 'AI'}</h2><p class="meta">${escape(message.timestamp)}</p>${understood ? `<p class="meta understood">${escape(understood)}</p>` : ''}<div class="answer">${escape(message.content)}</div>${sources ? fold(`Sources (${sourceList.length} unique)`, `<ul>${sources}</ul>`) : ''}${runtimeText ? `<p class="meta">${escape(runtimeText)}</p>` : ''}${debug}</section>`;
         }).join('\n');
         return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>COBOL RAG chat — ${escape(exportedAt)}</title><style>body{max-width:960px;margin:40px auto;padding:0 24px;font:16px/1.6 system-ui,sans-serif;color:#182230}h1,h2,h3{line-height:1.3}section{border-top:1px solid #ccd3db;padding:20px 0}.meta{color:#526070;font-size:13px;overflow-wrap:anywhere}.answer,pre{white-space:pre-wrap;overflow-wrap:anywhere}pre{background:#f2f4f7;padding:16px;font-size:12px}summary{cursor:pointer;font-weight:600;overflow-wrap:anywhere}details{border:1px solid #d5dbe3;border-radius:6px;margin:8px 0}summary{padding:8px 10px}.debug-body{padding:10px}.debug-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:0}.debug-facts div{display:flex;gap:8px;font-size:13px}.debug-facts dt{color:#526070}.debug-facts dd{margin:0}.debug-scroll{max-height:340px;overflow:auto;padding:0 8px 8px}.debug-body pre{max-height:260px;overflow:auto;margin:8px;padding:10px;font-size:12px}.debug-body .debug-raw{max-height:340px}.debug-warning{color:#9e2929;max-height:180px;overflow:auto}.debug-muted{font-size:12px;color:#526070;margin:8px}.debug-panel>summary{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}.debug-panel small{color:#526070}.rejected{border-color:#d68e8e}.debug-table{width:100%;border-collapse:collapse;font-size:12px;table-layout:fixed}.debug-table td,.debug-table th{text-align:left;vertical-align:top;padding:6px;border-bottom:1px solid #d5dbe3;overflow-wrap:anywhere}.debug-table th:first-child{width:20%}.debug-table th:nth-child(2){width:14%}header{background:#f2f4f7;padding:20px}@media print{body{margin:0}details{display:block}}</style></head><body><header><h1>COBOL RAG — Chat transcript</h1><p>Exported: ${escape(exportedAt)} (UTC)<br>Local timezone: ${escape(timezone)}<br>Session: ${escape(sessionId)}<br>Browser transcript started: ${escape(startedAt)}<br>Messages: ${messages.length} · Debug details: ${includeDebug ? 'included' : 'excluded'}<br>Export format version: 2</p><p>This snapshot contains messages recorded in this browser tab since opening or clearing it, not earlier server history. ${running ? 'An answer was still running at export time. ' : ''}${pending ? `${pending} queued questions are not included. ` : ''}Unavailable runtime metadata is not inferred. Sources and debug information may contain private code; review before sharing.</p></header>${sections}</body></html>`;
     }
-    root.ChatExport = {render, runtimeSummary, debugView};
-    if (typeof module !== 'undefined') module.exports = {render, runtimeSummary, debugView};
+    root.ChatExport = {render, runtimeSummary, debugView, understoodText};
+    if (typeof module !== 'undefined') module.exports = {render, runtimeSummary, debugView, understoodText};
 })(typeof globalThis !== 'undefined' ? globalThis : window);

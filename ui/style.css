@@ -1113,3 +1113,11 @@ input[type="checkbox"] {
         align-items: flex-start;
     }
 }
+
+.answer-understood {
+    font-size: 0.85em;
+    color: var(--text-secondary, #526070);
+    border-left: 3px solid var(--accent, #4a7dbd);
+    padding: 2px 8px;
+    margin-bottom: 8px;
+}

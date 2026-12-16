@@ -254,6 +254,7 @@ def chat(req: ChatRequest, request: Request) -> Any:
             "plan": answer.plan.as_dict() if answer.plan else {},
             "execution_mode": answer.execution_mode,
             "debug": answer.debug,
+            "understood": answer.debug.get("understood"),
             "runtime": {
                 "completed_at": datetime.now(timezone.utc).isoformat(),
                 "duration_ms": round((time.monotonic() - started) * 1000),

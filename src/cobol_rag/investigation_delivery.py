@@ -250,6 +250,8 @@ def previous_programs(tools):
             if name in known and name not in found:
                 found.append(name)
                 break
+    if found:
+        tools.used_previous = len(found)   # shown to the user as what "them" meant
     return found or None
 
 

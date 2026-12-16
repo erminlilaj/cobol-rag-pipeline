@@ -479,6 +479,16 @@ function appendMessage(role, content, sources = [], metadata = null) {
     contentDiv.className = 'content';
     contentDiv.innerHTML = renderMarkdownLite(content);
 
+    const understood = role === 'assistant'
+        ? ChatExport.understoodText(metadata?.understood ?? metadata?.debug?.understood) : '';
+    if (understood) {
+        const note = document.createElement('div');
+        note.className = 'answer-understood';
+        note.textContent = understood;
+        note.title = 'How the system read this follow-up. If this is wrong, the answer is about something else: rephrase the question with the names in it.';
+        contentDiv.prepend(note);
+    }
+
     if (role === 'assistant' && metadata?.runtime) {
         const metrics = document.createElement('div');
         metrics.className = 'answer-runtime';

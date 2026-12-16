@@ -228,13 +228,41 @@ def programs_named(tools, text):
 SOURCE_FILE = re.compile(r'\b[A-Z0-9$#@_-]+\.(?:CBL|COB|CPY|CBX|PCO|JCL)\b', re.I)
 
 
+# "Which of them has the fewest lines?" ranks the previous answer's programs (16 Dec:
+# it ranked the whole corpus). English and Italian back-references.
+BACK_REFERENCE = re.compile(r'\b(them|those|these|quell[ie]|quest[ie]|loro)\b', re.I)
+
+
+def previous_programs(tools):
+    """Analyzed programs of the conversation's last result, or None when there is none."""
+    rid = getattr(tools, 'previous_result_id', None) or (tools.memory or {}).get('last_result_id')
+    if not rid:
+        return None
+    try:
+        rows, _ = tools.evaluate(tools.saved(rid)['recipe'])
+    except (ToolError, OSError, ValueError, KeyError):
+        return None
+    known = set(tools.programs)
+    found = []
+    for row in rows:
+        for value in (row.get('program'), row.get('name')):
+            name = str(value or '').upper()
+            if name in known and name not in found:
+                found.append(name)
+                break
+    return found or None
+
+
 def ranking_programs(request, question, tools):
-    """Programs to rank: those the resolved request names (two or more), or the whole corpus
-    for an explicit top N. Otherwise the model chooses."""
+    """Programs to rank: those the resolved request names (two or more), the previous
+    result's programs for a back-reference, or the whole corpus for an explicit top N.
+    Otherwise the model chooses."""
     named = programs_named(tools, ' '.join(t for t in (request.get('resolved_question'), question) if t))
     if len(named) >= 2:
         return named
     text = ' '.join(t for t in (request.get('resolved_question'), question) if t)
+    if not named and BACK_REFERENCE.search(str(question or '')):
+        return previous_programs(tools)   # None: no previous list, so never the corpus
     # "Rank those 10" names a list, not the corpus: only a question that names no
     # program or file is a corpus-wide top N.
     if (not named and not SOURCE_FILE.search(text) and isinstance(request.get('limit'), int)
@@ -379,6 +407,9 @@ def structured_answer(question, request, tools, named_programs, trace, reviewed)
                      'exact_matching_records': row['total_matches'], 'offset': row['offset'],
                      'returned': row['returned']}
         return key, candidate, execution
+    full = full_list(question, request, tools, trace, reviewed)
+    if full is not None:
+        return full
     plan = comparison_plan(request, question, named_programs)
     if plan is None:
         return None
@@ -396,3 +427,58 @@ def structured_answer(question, request, tools, named_programs, trace, reviewed)
                                 for table, parts in sections for label, eid, row in parts],
                  'programs': [plan[0], plan[1]]}
     return key, candidate, execution
+
+
+# --- Whole lists the model fetched one page of (16 Dec) ----------------------------------
+# "List all programs" (1,062): the model fetched 25, the checks asked for a labelled partial
+# page and the reviewer rejected any partial page, so the question failed after 11 calls.
+# Writing 1,062 names would take the model about a minute; the system writes them at once.
+
+ALL_WORDS = re.compile(r'\b(all|every|entire|complete|full|whole|tutt[ie]|ogni|intera|completa|elenco completo)\b', re.I)
+FULL_LIST_LIMIT = 2000
+
+
+def full_list(question, request, tools, trace, reviewed):
+    """(key, candidate, execution) for the whole of a set whose first page was fetched, else None."""
+    if (not request or request.get('output') != 'list' or request.get('limit') is not None
+            or request.get('offset') or request.get('analysis_checks')
+            or request.get('collection_semantics') in {'narrative', 'sections', 'set_comparison'}
+            or not ALL_WORDS.search(str(question or ''))):
+        return None
+    pages = {}
+    for row in tools.evidence.values():
+        if row.get('_artifact') != 'verified_collection_operation' or row.get('relation'):
+            continue
+        recipe = row.get('recipe') or {}
+        tables, _ = collection_scope(recipe)
+        if recipe.get('tool') in {'inventory', 'query'} and len(tables) == 1 and (
+                next(iter(tables)) in NAMED_TABLES | {'inventory'}):
+            pages.setdefault(digest(recipe), row)
+    if len(pages) != 1:
+        return None
+    page = next(iter(pages.values()))
+    total = page['total_matches']
+    key = ('full_list', digest(page['recipe']))
+    if key in reviewed or page['offset'] or page['returned'] >= total or not 0 < total <= FULL_LIST_LIMIT:
+        return None
+    reviewed.add(key)
+    try:
+        result = tools.full_collection(page['result_id'])
+    except (ToolError, OSError, ValueError) as error:
+        trace.append({'status': 'full_list_failed', 'error': str(error)[:200]})
+        return None
+    eid = result['collection_evidence_id']
+    row = tools.evidence[eid]
+    tables, owners = collection_scope(row['recipe'])
+    names = [str(member.get('name')) for member in row['member_rows'] if member.get('name')]
+    if len(names) != total:
+        return None
+    trace.append({'tool': row['recipe']['tool'], 'status': 'ok', 'returned': total, 'by': 'structured_answer',
+                  'args': {'limit': total}})
+    unit = row.get('unit') or 'members'
+    answer = f'All {total} {unit} [{eid}]:\n\n' + ', '.join(names)
+    candidate = {'action': 'final', 'mode': 'technical', 'status': 'complete', 'result_id': row['result_id'],
+                 'collection_output': 'list', 'evidence_ids': [eid], 'answer': answer}
+    execution = {'recipe': row['recipe'], 'unit': unit, 'table': next(iter(tables)), 'programs': sorted(owners),
+                 'exact_matching_records': total, 'offset': 0, 'returned': total}
+    return ('full_list', row['result_id']), candidate, execution

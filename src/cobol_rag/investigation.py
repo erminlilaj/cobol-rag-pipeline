@@ -19,7 +19,7 @@ from cobol_rag.progress import emit as emit_progress, think as stream_thought
 from cobol_rag.investigation_protocol import decision_schema, tool_help, TOOL_SCHEMAS, TABLE_INFO, REQUEST, TOOL_BATCH_LIMIT, normalize_optional_nulls, drop_unknown_fields
 from cobol_rag.conversation_memory import reference_context
 from cobol_rag.investigation_context import prepare_prompt, source_spans, visible_source_addresses
-from cobol_rag.investigation_delivery import (COMPARED_TABLE_WORDS, compared_table, exact_collections,
+from cobol_rag.investigation_delivery import (COMPARED_TABLE_WORDS, MAX_STRUCTURED_MEMBERS, compared_table, exact_collections,
                                              render_collection, structured_answer)
 from cobol_rag.investigation_tools import same_order  # noqa: F401  (used by checks and tests)
 from cobol_rag.investigation_recovery import (ExplorationProgress, RetryProgress, evidence_progress, generation_repeated,
@@ -1381,7 +1381,11 @@ def collection_names(bundle):
         # Comment rows share the synthetic name "comments". Their source
         # positions, not that table label, identify the requested items.
         return {f"{row.get('program', '')}:{row['line']}" for row in rows if row.get('line') is not None}
-    return {str(row['name']) for row in rows if row.get('name')}
+    # A summary row (copybook_review, quality, metrics) is named after its table when it has
+    # no identity of its own. That label is not a member an answer must name (16 Dec:
+    # "which ones are they?" about flagged copybooks failed on it twice).
+    table = recipe.get('args', {}).get('table')
+    return {str(row['name']) for row in rows if row.get('name') and str(row['name']) != table}
 
 
 def collection_table(bundle):
@@ -1423,6 +1427,44 @@ def unknown_evidence_guidance(candidate, tools):
     return (f'Unknown evidence reference: {problem}. Valid evidence IDs now: {shown or "none"}. '
             'result_id values and IDs from earlier turns are not evidence IDs; cite a row evidence_id or '
             'a collection_evidence_id returned in this turn.')
+
+
+OMITTED_MEMBERS = 'Requested list omits returned members'
+
+
+def complete_omitted_members(question, candidate, errors, tools, requirements, request):
+    """Add the members a list answer left out of its one complete, cited result.
+
+    16 Dec: a list of 33 variables was rejected twice because the model wrote only
+    some of them, then the question failed. The members are known exactly, so the
+    system writes the rest, cites the result and checks the answer again. Only when
+    omission is the sole problem; the reviewer still judges the completed answer.
+    """
+    if not errors or not all(e.startswith(OMITTED_MEMBERS) for e in errors):
+        return None
+    cited = {tools.evidence.get(i, {}).get('result_id') for i in candidate.get('evidence_ids') or []}
+    cited.discard(None)
+    bundles = [(eid, row) for eid, row in tools.evidence.items()
+               if row.get('_artifact') == 'verified_collection_operation' and row.get('result_id') in cited]
+    if candidate.get('result_id'):
+        bundles = [(eid, row) for eid, row in bundles if row['result_id'] == candidate['result_id']] or bundles
+    if len({row['result_id'] for _, row in bundles}) != 1:
+        return None
+    eid, bundle = bundles[0]
+    if not bundle.get('complete') or bundle.get('total_matches', 0) > MAX_STRUCTURED_MEMBERS:
+        return None
+    missing = missing_collection_members(bundle, candidate.get('answer', ''))
+    if not missing:
+        return None
+    completed = dict(candidate)
+    noun = 'member' if len(missing) == 1 else 'members'
+    completed['answer'] = (str(candidate.get('answer', '')).rstrip() +
+                           f"\n\nThe verified result also contains {len(missing)} {noun} not named above: "
+                           + ', '.join(missing) + f'. [{eid}]')
+    completed['evidence_ids'] = list(dict.fromkeys([*(candidate.get('evidence_ids') or []), eid]))
+    if answer_checks(question, completed, tools, requirements, request):
+        return None
+    return completed
 
 
 def missing_collection_members(bundle, answer):
@@ -2134,6 +2176,9 @@ def synthesize_partial(question, request, requirements, tools, observations, err
         if request and request.get('output') in {'list', 'count', 'summary'}:
             candidate['collection_output'] = request['output']
         checks = answer_checks(question, candidate, tools, requirements, request)
+        completed = complete_omitted_members(question, candidate, checks, tools, requirements, request)
+        if completed is not None:
+            candidate, checks = completed, []
         if checks:
             raise ToolError('Partial synthesis rejected: ' + '; '.join(checks))
         ids = candidate['evidence_ids']
@@ -2195,6 +2240,7 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
     # rewrite the previous-turn antecedent seen by the writer or reviewer.
     context = tools.context()
     conversation = {key: deepcopy(context[key]) for key in ('focus', 'last_result_id', 'evidence_scope')}
+    tools.previous_result_id = conversation['last_result_id']  # "them" = the previous answer's list
     requirements = []
     observations = []
     trace = []
@@ -2223,7 +2269,9 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
     recovery_granted = False
     attempts = 0
     while budget.calls < core_limit - 1 and attempts < config.investigation.max_model_calls + 2 and time.monotonic() < budget.deadline:
-        if not must_retrieve and not pending_tool_repair and not finalize_existing:
+        # A large inventory page sets finalize_existing for a labelled partial answer; the
+        # system may still write the whole set when the user asked for all of it (16 Dec).
+        if not must_retrieve and not pending_tool_repair and (not finalize_existing or pagination_notice):
             candidate = deliver_exact_collection(question, request, requirements, tools, named_programs,
                                                  budget, trace, reviewed_collections)
             if candidate is not None:
@@ -2339,6 +2387,10 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
                     if len(referenced) == 1:
                         candidate['result_id'] = referenced.pop()
                 errors = answer_checks(question, candidate, tools, requirements, request)
+                completed = complete_omitted_members(question, candidate, errors, tools, requirements, request)
+                if completed is not None:
+                    trace.append({'system_completed_list': len(completed['answer']) - len(candidate['answer'])})
+                    candidate, errors = completed, []
                 if errors:
                     emit_progress('validation', 'Evidence checks require a revision.', checks=errors)
                     previous_candidate = deepcopy(candidate)

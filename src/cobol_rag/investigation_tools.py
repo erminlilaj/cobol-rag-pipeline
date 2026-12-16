@@ -582,6 +582,23 @@ class EvidenceTools:
             return cached
         return deepcopy(cached)
 
+    def full_collection(self, rid, cap=2000):
+        """Run a saved inventory or query again as one page holding every member.
+
+        For the system's own full-list answers only; the model's pages stay at most 100.
+        """
+        saved = self.saved(rid)
+        recipe = saved['recipe']
+        if recipe['tool'] not in {'inventory', 'query'} or not 0 < saved['total'] <= cap:
+            raise ToolError('Only an inventory or query result of at most %d members can be listed whole.' % cap)
+        args = deepcopy(recipe['args'])
+        args.update(offset=0, limit=100)
+        self._full_page = saved['total']
+        try:
+            return self.execute(recipe['tool'], args)
+        finally:
+            self.__dict__.pop('_full_page', None)
+
     def corpus_rows(self, program, table):
         """Rows of one program for a corpus-wide query; a program without the artifact has none."""
         try:
@@ -1528,7 +1545,10 @@ class EvidenceTools:
                 args['left'] = self.saved(args.pop('left_id', ''))['recipe']
                 args['right'] = self.saved(args.pop('right_id', ''))['recipe']
             offset, limit = args.pop('offset', 0), args.pop('limit', 100)
-            if type(offset) is not int or offset < 0 or type(limit) is not int or not 0 <= limit <= 100:
+            forced = self.__dict__.pop('_full_page', None)   # system-only, see full_collection
+            if forced:
+                limit = forced
+            if type(offset) is not int or offset < 0 or type(limit) is not int or not 0 <= limit <= max(100, forced or 0):
                 raise ToolError('offset must be nonnegative; limit is 0..100 (0 returns count only).')
             recipe = {'tool': tool, 'args': args}
             self.field_corrections = {}

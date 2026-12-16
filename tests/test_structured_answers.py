@@ -203,3 +203,29 @@ def test_program_names_are_recognized_in_file_names(corpus):
     names = {e['name'] for e in EvidenceTools(AppConfig()).mentioned_entities('Compare PRGALPHA.CBL with PRGBETA.cbl.')
              if e['entity_type'] == 'program'}
     assert names == {'PRGALPHA', 'PRGBETA'}
+
+
+# 16 Dec: "Which of them has the fewest lines?" ranked the whole corpus.
+
+def previous_turn(programs):
+    from types import SimpleNamespace
+    tools = EvidenceTools(AppConfig())
+    tools.execute('query', {'programs': programs, 'table': 'metrics', 'order_by': 'program'})
+    return SimpleNamespace(investigation_memory=tools.memory)
+
+
+def test_which_of_them_ranks_the_previous_answers_programs(corpus):
+    state = previous_turn(['PRGALPHA', 'PRGGAMMA', 'PRGDELTA'])
+    question = 'Which of them has the fewest source lines?'
+    budget = PhaseBudget([dict(passed=True, issues=[])])
+    result = investigate(question, AppConfig(), state=state, budget=budget,
+                         resolved_request=rank_request(question) | {'limit': 1, 'order_by': 'source_lines asc'})
+    assert ranked_lines(result['answer']) == ['1. PRGGAMMA — 50 physical source lines']
+    assert 'PRGBETA' not in result['answer']
+
+
+def test_a_back_reference_without_a_previous_list_never_ranks_the_corpus(corpus):
+    from cobol_rag.investigation_delivery import ranking_programs
+    tools = EvidenceTools(AppConfig())
+    request = rank_request('Which of them is largest?') | {'limit': 1}
+    assert ranking_programs(request, 'Which of them is largest?', tools) is None

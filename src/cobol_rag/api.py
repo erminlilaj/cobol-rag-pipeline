@@ -65,9 +65,15 @@ def start_corpus_warmup() -> None:
 
 @app.middleware("http")
 async def prevent_stale_ui_assets(request: Request, call_next: Any) -> Any:
-    """Keep the local UI shell and bundles fresh during active development."""
+    """Never let the browser reuse an old UI file.
+
+    Every UI file must come from the same version: a cached chat-export.js
+    next to a fresh app.js broke answer rendering, so this covers every
+    page, script and stylesheet rather than a hand-kept list.
+    """
     response = await call_next(request)
-    if request.url.path in {"/", "/index.html", "/app.js", "/style.css"}:
+    path = request.url.path
+    if path == "/" or path.endswith((".html", ".js", ".css")):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -79,6 +80,15 @@ class WaitingGamesAssetTest(unittest.TestCase):
         self.assertRegex(self.index, r'app\.js\?v=[A-Za-z0-9-]+')
         self.assertIn('chat-export.js?v=', self.index)
         self.assertIn('response.headers["Cache-Control"] = "no-store', self.api)
+
+    def test_every_ui_script_and_stylesheet_is_served_uncached(self) -> None:
+        from fastapi.testclient import TestClient
+        from cobol_rag.api import app
+        client = TestClient(app)
+        for path in re.findall(r'(?:src|href)="([\w.-]+\.(?:js|css))\?v=', self.index) + ['/']:
+            response = client.get('/' + path.lstrip('/'))
+            self.assertEqual(response.status_code, 200, path)
+            self.assertIn('no-store', response.headers.get('cache-control', ''), path)
 
     def test_live_debug_uses_the_same_compact_renderer_as_exports(self) -> None:
         self.assertIn('return ChatExport.debugView(debug, traceId);', self.script)

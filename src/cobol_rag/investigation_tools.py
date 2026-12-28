@@ -48,6 +48,44 @@ def source_semantics(records):
     return rows
 
 
+def source_operations(rows):
+    """Locate verb starts in recorded source. Keep member boundaries and quoted data intact."""
+    starts = re.compile(r'^(EXEC\s+(?:SQL|CICS)|FILE\s+STATUS|OPEN|CLOSE|READ|WRITE|REWRITE|DELETE|START|RETURN|PERFORM)(?=\s|\.|$)', re.I)
+    pending = {}
+    embedded = set()
+    for row in rows:
+        if row.get('is_comment') or row.get('is_blank') or row.get('is_continuation'):
+            continue
+        member = row.get('source_file')
+        text = str(row.get('normalized') or row.get('text') or '').strip()
+        if not text:
+            continue
+        code = re.sub(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|\*>.*""", ' ', text)
+        ends_block = re.search(r'(?<![\w-])END-EXEC(?![\w-])', code, re.I)
+        if member in embedded:
+            if ends_block:
+                embedded.remove(member)
+            continue
+        first = pending.pop(member, None)
+        statement = text
+        if first and re.match(r'^(SQL|CICS)(?=\s|$)', text, re.I):
+            statement = 'EXEC ' + text
+        else:
+            first = row
+        if text.upper() == 'EXEC':
+            pending[member] = row
+            continue
+        match = starts.match(statement)
+        if not match:
+            continue
+        verb = ' '.join(match[1].upper().split())
+        if verb.startswith('EXEC ') and not ends_block:
+            embedded.add(member)
+        if verb == 'EXEC SQL' and re.match(r'^EXEC\s+SQL\s+INCLUDE\b', statement, re.I):
+            verb = 'EXEC SQL INCLUDE'
+        yield dict(first, operation=verb, statement=statement, line_end=row['line'])
+
+
 class EntityTypeMismatch(ToolError):
     def __init__(self, message, programs, matches):
         super().__init__(message)
@@ -610,7 +648,7 @@ class EvidenceTools:
     def read_rows(self, program, table):
         program = str(program).upper()
         root = self.root(program)
-        if table in {'files', 'source', 'paragraphs'}:
+        if table in {'files', 'source', 'paragraphs', 'source_operations'}:
             self.path(program, 'program.source_lines.jsonl')
             artifact = 'program.source_lines.jsonl'
             if table == 'files':
@@ -637,6 +675,8 @@ class EvidenceTools:
                 raw = source_semantics(self.source_records(root, program))
             if not raw:
                 raise ToolError('Analysis gap: physical source map unavailable.')
+            if table == 'source_operations':
+                raw = [dict(row, name=program) for row in source_operations(raw)]
             if table == 'paragraphs':
                 names = sorted({(r['source_file'], r.get('paragraph')) for r in raw
                                 if r.get('paragraph') and r.get('paragraph') != program
@@ -1671,6 +1711,7 @@ class EvidenceTools:
                 summary['jobs_without_analyzed_program_link'] = graph.get('jobs_without_analyzed_program_link', [])
             table = recipe['args'].get('table')
             summary['evidence_scope'] = {
+                'source_operations': 'Lexical statement starts in recorded source members, including copybooks. Split EXEC prefixes are joined. Inspect source for scope, conditions and effects. Zero matches cannot rule out inline verbs or omitted source.',
                 'variable_access': 'Recorded accesses to the exact queried identifiers only. Zero direct group-name writes does not cover child fields, redefinitions, aliases, or a by-reference callee. Source line order alone is not proof of post-call execution order. Zero accesses does not prove undeclared; query variables for existence.',
                 'copybooks': 'COPY inclusion. Unused/review claims require explicit needs_review/proven_unused fields and review_source; missing review fields mean unknown. Inclusion alone proves no unused status.',
                 'edges': 'Static graph edges. Use source_operation/evidence for COBOL verbs; graph CALL can mean PERFORM. No runtime feasibility proof.',

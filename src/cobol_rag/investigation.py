@@ -80,6 +80,9 @@ delegates behavior to an included member; stop paging a member at its recorded E
 Read a paragraph with source(program,paragraph); linked paragraph_operations describe
 expanded COPY behavior. COPY/INCLUDE are inclusion directives, EJECT/SKIP are listing
 directives, not runtime actions. Preserve exact statement text, operands and conditions.
+Use query(table=source_operations) with explicit programs to locate COBOL file verbs, FILE STATUS,
+EXEC SQL and EXEC CICS in source. Distinguish SQLCODE from file status and a database table from
+a VSAM file. Inspect the branches near the operation before claiming its error handling.
 When the location is unknown, use source_outline(program, verbs or terms) to find
 actual procedure paragraphs, then read their source. For calculations, inspect
 conditional MOVE assignments, initialization, tables and calls as well as arithmetic

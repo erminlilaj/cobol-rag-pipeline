@@ -332,3 +332,14 @@ def test_owner_filter_cannot_turn_a_measurement_into_a_record_count(corpus):
     assert not supports_record_count(dict(tool='select', args=dict(parent=query)))
     query['args']['where'].append(dict(field='physical_source_lines', op='gt', value=25))
     assert supports_record_count(query)
+
+
+def test_measurement_cannot_be_substituted_with_another_unit_or_scope(corpus):
+    from cobol_rag.investigation import answer_checks
+    question = 'What is the line count of PRGALPHA?'
+    result = measure(question, 'physical_source_lines')
+    request = dict(output='count', measure='physical_source_lines', aggregation='value', measurement_scope='named')
+    for wrong in ['PRGALPHA — 300 paragraphs. [E1]', 'Entire corpus — 300 physical source lines. [E1]']:
+        changed = dict(result, answer=wrong)
+        errors = answer_checks(question, changed, result['tools'], [], request)
+        assert any('computed value' in error for error in errors)

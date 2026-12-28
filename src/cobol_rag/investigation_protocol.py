@@ -26,6 +26,7 @@ TABLE_INFO = {
     'quality': ('quality-analysis records', 'Recorded commented-code and graph-reachability findings; absence of an incoming edge is not compiler proof of dead code.'),
     'copybook_review': ('copybook-review records', 'Copybook review candidates and analysis limitations; candidates are not proven unused.'),
     'files': ('source members per program', 'name, source_file, extension, recorded_lines. Includes main source and analyzed copybook source members.'),
+    'source_operations': ('source statement starts', 'program, operation, statement, source_file, line, line_end, paragraph. Filter operation by EXEC SQL, EXEC SQL INCLUDE, EXEC CICS, FILE STATUS, OPEN, CLOSE, READ, WRITE, REWRITE, DELETE, START, RETURN or PERFORM. Source locations, not proof of execution.'),
     'source': ('physical source lines', 'source_file, line, text, paragraph, is_comment. Prefer the source tool for exact spans or paragraph bodies.'),
     'artifacts': ('analysis artifacts', 'name: generated analysis files, not COBOL source members.'),
 }

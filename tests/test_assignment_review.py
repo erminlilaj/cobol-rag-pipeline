@@ -64,3 +64,16 @@ def test_retry_limit_applies_to_paraphrases_and_resets_with_new_evidence():
     assert retry.repeated_rejection(dict(answer='Three'), ['a', 'b'], 2)
     retry.evidence_advanced()
     assert not retry.repeated_rejection(dict(answer='Three'), ['a', 'b'], 3)
+
+
+def test_operation_scan_keeps_embedded_sql_and_cics_verbs_out_of_file_io():
+    from cobol_rag.investigation_tools import source_operations
+    source = ['EXEC', 'SQL', 'DELETE FROM T', 'END-EXEC.', 'EXEC CICS', 'READ FILE(X)',
+              'END-EXEC', 'EXEC SQL INCLUDE HOST END-EXEC.', 'OPEN INPUT INPUT-FILE',
+              'READ INPUT-FILE', 'WRITE DISABLED', 'DISPLAY "EXEC CICS"', 'FILE STATUS IS IO-CODE.']
+    rows = [dict(source_file='A.CBL', line=i, text=text, is_comment=i == 11)
+            for i, text in enumerate(source, 1)]
+    found = list(source_operations(rows))
+    assert [(row['operation'], row['line'], row['line_end']) for row in found] == [
+        ('EXEC SQL', 1, 2), ('EXEC CICS', 5, 5), ('EXEC SQL INCLUDE', 8, 8),
+        ('OPEN', 9, 9), ('READ', 10, 10), ('FILE STATUS', 13, 13)]

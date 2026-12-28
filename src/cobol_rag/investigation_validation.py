@@ -3,7 +3,7 @@ from dataclasses import replace
 import re
 
 from cobol_rag.investigation_delivery import (
-    COMPARED_TABLE_WORDS, MAX_STRUCTURED_MEMBERS, compared_table, supports_record_count,
+    COMPARED_TABLE_WORDS, MAX_STRUCTURED_MEMBERS, compared_table, render_measurement, supports_record_count,
 )
 from cobol_rag.investigation_tools import digest, same_order
 
@@ -620,11 +620,12 @@ def answer_checks(question, candidate, tools, requirements, request=None):
     reasons.extend(metric_label_errors(cleaned, cited_rows))
     if count_only and candidate.get('status') == 'complete':
         if request and request.get('measure') and request.get('aggregation') and request.get('measurement_scope'):
-            matched = [row for row in cited_rows if row.get('_artifact') == 'verified_measurement'
-                       and row.get('measure') == request['measure']
-                       and row.get('aggregation') == request.get('aggregation')
-                       and row.get('scope') == request.get('measurement_scope')]
-            if len(matched) != 1 or matched[0]['value'] not in stated_numbers(cleaned):
+            matched = [eid for eid in ids if tools.evidence[eid].get('_artifact') == 'verified_measurement']
+            measurement = tools.evidence[matched[0]] if len(matched) == 1 else None
+            if (not measurement or measurement['measure'] != request['measure']
+                    or measurement['aggregation'] != request['aggregation']
+                    or measurement['scope'] != request['measurement_scope']
+                    or answer != render_measurement(measurement, matched[0], response_contract(question).format == 'count')):
                 reasons.append('A complete measurement needs a computed value with the requested scope and unit.')
         for row in cited_rows:
             recipe = row.get('recipe') or {}

@@ -569,23 +569,34 @@ def measurement_answer(question, request, tools, reviewed, count_only):
             return None
     except (ToolError, OSError, ValueError, KeyError):
         return None
-    owners = ', '.join(programs) if scope == 'named' else f'all {len(programs)} analyzed programs'
     if operation in {'maximum', 'minimum'}:
         value = (max if operation == 'maximum' else min)(values.values())
-        winners = [name for name, count in values.items() if count == value]
-        if len(winners) > MAX_STRUCTURED_MEMBERS:
+        if sum(count == value for count in values.values()) > MAX_STRUCTURED_MEMBERS:
             return None
-        label = f"{operation.capitalize()} among {owners} — {', '.join(winners)}"
     else:
         value = sum(values.values())
-        label = owners if operation == 'value' else f'Total for {owners}'
     execution = dict(measure=measure, aggregation=operation, unit=unit, scope=scope,
                      program_count=len(programs), value=value, source_artifact=source)
     if scope == 'named':
         execution['programs'] = programs
-    eid = tools.register(dict(execution, _artifact='verified_measurement', source_artifacts=[source],
-                              values=values))
-    answer = str(value) if count_only else f'{label} — {value:,} {unit}. [{eid}]'
+    record = dict(execution, _artifact='verified_measurement', source_artifacts=[source], values=values)
+    eid = tools.register(record)
+    answer = render_measurement(record, eid, count_only)
     candidate = dict(action='final', mode='technical', status='complete', collection_output='count',
                      evidence_ids=[eid], answer=answer)
     return key, candidate, execution
+
+
+def render_measurement(record, eid, count_only):
+    value = record['value']
+    if count_only:
+        return str(value)
+    values = record['values']
+    operation = record['aggregation']
+    if operation in {'maximum', 'minimum'}:
+        winners = [name for name, count in values.items() if count == value]
+        label = f"{operation.capitalize()} across {len(values)} analyzed programs — {', '.join(winners)}"
+    else:
+        owners = ', '.join(values) if record['scope'] == 'named' else f'all {len(values)} analyzed programs'
+        label = owners if operation == 'value' else f'Total for {owners}'
+    return f"{label} — {value:,} {record['unit']}. [{eid}]"

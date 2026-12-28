@@ -371,7 +371,7 @@ function investigationFailureSummary(response) {
     const stopMessages = {
         stopped_no_progress: 'Repeated lookups stopped adding new evidence.',
         stopped_bounded_source_exploration: 'The bounded cross-program source search ended.',
-        stopped_repeated_answer: 'The same draft failed validation twice.',
+        stopped_repeated_answer: 'The same validation issues persisted without new evidence.',
         stopped_repeated_protocol_error: 'The model repeated the same invalid response format after a retry.',
         stopped_repeated_request: 'The model kept requesting a lookup that added no evidence.',
         stopped_review_protocol_error: 'The reviewer did not return a usable validation response.',

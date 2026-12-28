@@ -85,7 +85,10 @@ def review_answer(budget, instructions, payload, trace):
         'requested_call_relation': {'type': ['object', 'null']},
     }
     required = ['passed', 'issues']
-    semantic_checks = (payload.get('resolved_request') or {}).get('analysis_checks', [])
+    semantic_checks = list((payload.get('resolved_request') or {}).get('analysis_checks', []))
+    paths = payload.get('assignment_paths') or []
+    if paths and 'condition_scope' not in semantic_checks:
+        semantic_checks.append('condition_scope')
     if semantic_checks:
         properties['source_claim_checks'] = {'type': 'array', 'minItems': 1, 'maxItems': 20,
             'items': {'type': 'object', 'required': ['check', 'claim', 'supported', 'reason'],
@@ -142,8 +145,11 @@ def review_answer(budget, instructions, payload, trace):
         contract['anyOf'] = [{'required': ['requested_call_relation']},
                              {'required': ['requested_call_relations']}]
     validator = Draft202012Validator(contract)
-    rejection_validator = Draft202012Validator(
-        {**contract, 'required': [r for r in contract['required'] if r != 'source_claim_checks']})
+    # A rejected draft can be repaired from concrete issues alone. Approval
+    # still requires all typed relationship, scope and source checks.
+    rejection_validator = Draft202012Validator({
+        'type': 'object', 'properties': properties, 'required': ['passed', 'issues'],
+        'additionalProperties': False})
     named_endpoints = question_named_endpoints(payload)
     # Keep exact executor contracts for local checks, but do not send thousands
     # of identical corpus-scope names in every reviewer envelope.
@@ -170,6 +176,11 @@ def review_answer(budget, instructions, payload, trace):
         instructions += ('\nIn source_claim_checks give one entry per distinct material claim (at most 8), '
                          'with claim and reason of at most 15 words each.')
     instructions += '\nReturn every required response_schema field. The schema describes your REVIEW, not an answer or tool decision. On rejection identify repair=answer (facts already available), evidence (missing/wrong evidence), or request (wrong resolved intent). For request repair provide corrected_request preserving the original user meaning. Independently map the original request onto caller -> target: outgoing requires callers, incoming requires targets. The optional target field is for outgoing restrictions only; omit it for incoming.'
+    if paths:
+        instructions += ('\nFor each assignment_paths condition_id, include its ID in a condition_scope '
+                         'reason. Check whether the candidate preserves that bypass, the affected writes '
+                         'and any later overwrite. Reject unqualified claims that the skipped writes always '
+                         'apply. Source order alone cannot establish that the later write executes.')
     if payload.get('cited_source_context', {}).get('rows'):
         instructions += ('\ncited_source_context holds the registered source lines around each cited line, '
                          'with their evidence IDs. Use it with source_context to check enclosing conditions '
@@ -300,9 +311,19 @@ def review_answer(budget, instructions, payload, trace):
                         review.setdefault('repair', 'answer')
                     trace.append({'reviewer_extra_checks_dropped': sorted({str(c.get('check')) for c in extra}),
                                   'unsupported_kept_as_issues': len(unsupported)})
-            check_free = rejection and semantic_checks and 'source_claim_checks' not in review
-            errors = [e.message for e in (rejection_validator if check_free else validator).iter_errors(review)]
-            if not errors and semantic_checks and not check_free:
+            errors = [e.message for e in (rejection_validator if rejection else validator).iter_errors(review)]
+            if not errors and review['passed'] and paths:
+                checked = {eid for check in review.get('source_claim_checks', [])
+                           if check['check'] == 'condition_scope'
+                           for eid in re.findall(r'\bE\d+\b', check['reason'])}
+                unchecked = [path for path in paths if path['condition_id'] not in checked]
+                if unchecked:
+                    review = {**review, 'passed': False, 'repair': 'answer',
+                              'issues': [*review['issues'], *[
+                                  f"Verify bypass {path['condition_id']} ({path['condition']}) "
+                                  f"before applying assignment {path['assignment_id']}."
+                                  for path in unchecked]]}
+            if not errors and semantic_checks and review['passed']:
                 covered = {check['check'] for check in review.get('source_claim_checks', [])}
                 missing = [check for check in semantic_checks if check not in covered]
                 if missing:

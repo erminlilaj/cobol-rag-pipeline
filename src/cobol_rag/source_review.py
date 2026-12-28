@@ -2,6 +2,66 @@
 import re
 
 
+def assignment_paths(tools, cited_ids=None, limit=8):
+    """Expose static bypasses and later writes near retrieved assignments.
+
+    Only match unambiguous single-line statements within one source member.
+    A later write is a review candidate, not proof it executes on the same path.
+    """
+    members = {}
+    for eid, row in tools.evidence.items():
+        if (row.get('is_comment') or not row.get('paragraph') or not row.get('source_file')
+                or type(row.get('line')) is not int or not isinstance(row.get('text'), str)):
+            continue
+        key = (row.get('program'), row['source_file'])
+        text = (row.get('normalized') or row['text']).strip()
+        members.setdefault(key, {})[row['line']] = (eid, row['paragraph'].upper(), text)
+
+    paths = {}
+    cited = set(cited_ids) if cited_ids is not None else None
+    for (program, member), lines in members.items():
+        labels = {}
+        for line, (_, paragraph, text) in lines.items():
+            if text.upper() == paragraph + '.':
+                labels.setdefault(paragraph, []).append(line)
+        guards, writes = {}, {}
+        for line, (eid, paragraph, text) in sorted(lines.items()):
+            text = text.upper()
+            jump = re.fullmatch(r'GO\s+(?:TO\s+)?([\w-]+)\.?', text)
+            prior = lines.get(line - 1)
+            if jump and prior and prior[1] == paragraph and prior[2].upper().startswith('IF '):
+                destinations = labels.get(jump[1], [])
+                if len(destinations) == 1 and destinations[0] > line and not prior[2].endswith('.'):
+                    guards.setdefault(paragraph, []).append(dict(
+                        condition_id=prior[0], condition=prior[2][:240], jump_id=eid,
+                        destination=jump[1], destination_line=destinations[0],
+                        destination_id=lines[destinations[0]][0]))
+            write = re.fullmatch(r'MOVE\s+.+?\s+TO\s+([\w-]+)\.?', text)
+            compute = re.match(r'COMPUTE\s+([\w-]+)\s*=', text)
+            if not (write or compute):
+                continue
+            field = (write or compute)[1]
+            key = (paragraph, field)
+            if key in writes:
+                writes[key]['later_write'] = dict(evidence_id=eid, line=line, text=text[:180])
+                del writes[key]
+            if cited is not None and eid not in cited:
+                continue
+            for guard in guards.get(paragraph, []):
+                if line >= guard['destination_line']:
+                    continue
+                identity = (program, member, guard['jump_id'], field)
+                if identity in paths:
+                    continue
+                if len(paths) >= limit:
+                    continue
+                path = dict(program=program, source_file=member, paragraph=paragraph,
+                            field=field, assignment_id=eid, assignment_line=line, **guard)
+                paths[identity] = path
+                writes[key] = path
+    return list(paths.values())
+
+
 def review_context(tools, entities=()):
     focus = [{'program': e.get('program'), 'name': e['name'], 'kind': e.get('entity_type')}
              for e in entities if e.get('entity_type') not in {'program', 'programs'}][:12]

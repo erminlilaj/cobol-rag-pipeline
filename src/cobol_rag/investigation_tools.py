@@ -936,13 +936,20 @@ class EvidenceTools:
             values = a & b if op == 'intersection' else a - b if op == 'difference' else a | b if op == 'union' else None
             if values is None:
                 raise ToolError('Comparison requires intersection, difference or union.')
-            # Preserve leaf provenance through nested n-way comparisons.
-            leaves = [member for row in left + right for member in row.get('members', [row])]
-            rows = [{'name': v, 'members': [{k: r[k] for k in
-                     ('name', 'program', 'caller', 'target', 'call_type', 'paragraph',
-                      'source_file', 'line', 'line_start', '_artifact', '_row_id') if k in r}
-                     for r in leaves if str(field(r, key)).upper() == v],
-                     '_artifact': 'derived_set_operation', '_row_id': digest((recipe, v))} for v in sorted(values)]
+            # Index the provenance once. A large intersection previously rescanned
+            # every source row for every distinct member of the answer.
+            grouped_members = {value: [] for value in values}
+            provenance_fields = ('name', 'program', 'caller', 'target', 'call_type', 'paragraph',
+                                 'source_file', 'line', 'line_start', '_artifact', '_row_id')
+            for group in (left, right):
+                for row in group:
+                    for member in row.get('members', [row]):
+                        value = str(field(member, key)).upper()
+                        if value in grouped_members:
+                            grouped_members[value].append({k: member[k] for k in provenance_fields if k in member})
+            rows = [{'name': value, 'members': grouped_members[value],
+                     '_artifact': 'derived_set_operation', '_row_id': digest((recipe, value))}
+                    for value in sorted(values)]
             if key != 'name':
                 for row in rows:
                     row[key] = row['name']

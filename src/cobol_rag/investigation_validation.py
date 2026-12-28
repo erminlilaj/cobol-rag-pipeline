@@ -364,7 +364,7 @@ NUMBER_WORDS = {word: value for value, word in enumerate(
 
 def stated_numbers(answer):
     """Integers written in the answer, as digits or as words up to twenty."""
-    numbers = {int(value.replace(',', '')) for value in re.findall(r'(?<![\w.])\d{1,3}(?:,\d{3})*(?![\w])', answer)}
+    numbers = {int(value.replace(',', '')) for value in re.findall(r'(?<![\w.])(?:\d{1,3}(?:,\d{3})+|\d+)(?![\w])', answer)}
     numbers.update(NUMBER_WORDS[word] for word in re.findall(r'[a-z]+', answer.lower()) if word in NUMBER_WORDS)
     return numbers
 
@@ -619,6 +619,13 @@ def answer_checks(question, candidate, tools, requirements, request=None):
             reasons.append('Detailed explanation has only overview evidence; retrieve relevant behavior or source evidence before claiming completeness.')
     reasons.extend(metric_label_errors(cleaned, cited_rows))
     if count_only and candidate.get('status') == 'complete':
+        if request and request.get('measure') and request.get('aggregation') and request.get('measurement_scope'):
+            matched = [row for row in cited_rows if row.get('_artifact') == 'verified_measurement'
+                       and row.get('measure') == request['measure']
+                       and row.get('aggregation') == request.get('aggregation')
+                       and row.get('scope') == request.get('measurement_scope')]
+            if len(matched) != 1 or matched[0]['value'] not in stated_numbers(cleaned):
+                reasons.append('A complete measurement needs a computed value with the requested scope and unit.')
         for row in cited_rows:
             recipe = row.get('recipe') or {}
             if not supports_record_count(recipe):
@@ -689,7 +696,8 @@ def answer_checks(question, candidate, tools, requirements, request=None):
     # explain its members without becoming additional requested members.
     if rid in cited_results:
         bundles = [r for r in bundles if r.get('result_id') == rid]
-    if request and request.get('output') == 'list' and cited_results:
+    inventory = (request or {}).get('collection_semantics') != 'narrative'
+    if inventory and request and request.get('output') == 'list' and cited_results:
         if candidate.get('collection_output') != 'list':
             reasons.append('Requested list requires collection_output=list, not an optional preview.')
         if candidate.get('status') == 'complete':
@@ -699,15 +707,15 @@ def answer_checks(question, candidate, tools, requirements, request=None):
                 group['rows'].update(r.get('_row_id', digest(r)) for r in bundle.get('member_rows', []))
                 group['positions'].update(range(bundle.get('offset', 0), bundle.get('offset', 0) + bundle.get('returned', 0)))
             start = request.get('offset', 0)
-            if request.get('collection_semantics') != 'narrative' and (not groups or any(not set(range(start, min(g['total'], start + (request.get('limit') or g['total'])))) <= g['positions'] for g in groups.values())):
+            if not groups or any(not set(range(start, min(group['total'], start + (request.get('limit') or group['total']))))
+                                 <= group['positions'] for group in groups.values()):
                 reasons.append('Requested collection is incomplete; retrieve the missing members before finalizing.')
             if any(p < start or (request.get('limit') and p >= start + request['limit'])
                    for g in groups.values() for p in g['positions']):
                 reasons.append('Requested page differs from the cited result. Select the requested offset and limit before answering; do not substitute a larger inventory.')
             if request.get('order_by') and any(not same_order(b.get('recipe', {}).get('args', {}).get('order_by', 'name'), request['order_by']) for b in bundles):
                 reasons.append('Requested ordering differs from the cited result; select with the requested order_by before answering.')
-    if (candidate.get('collection_output') == 'list' and cited_results
-            and (request or {}).get('collection_semantics') != 'narrative'):
+    if inventory and candidate.get('collection_output') == 'list' and cited_results:
         if not bundles:
             reasons.append('List output needs the collection_evidence_id to verify page completeness.')
         if request and request.get('limit') is None and len(bundles) == 1:

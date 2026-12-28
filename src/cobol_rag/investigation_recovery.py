@@ -47,11 +47,23 @@ class RetryProgress:
     previous_protocol_error: str | None = None
     repeated_requests: int = 0
     rejected_answer: tuple | None = None
+    repeated_issues: int = 0
+
+    def evidence_advanced(self):
+        self.previous_protocol_error = None
+        self.repeated_requests = 0
+        self.rejected_answer = None
+        self.repeated_issues = 0
 
     def repeated_rejection(self, candidate, issues, evidence_count):
-        signature = (candidate.get('answer'), candidate.get('mode'), candidate.get('status'),
-                     tuple(issues), evidence_count)
-        repeated = self.rejected_answer == signature
+        # Formatting edits and reordered issues should not buy a fresh retry budget.
+        signature = (candidate.get('mode'), candidate.get('status'), tuple(sorted(set(issues))),
+                     evidence_count, ' '.join(str(candidate.get('answer', '')).split()))
+        if self.rejected_answer and signature[:-1] == self.rejected_answer[:-1]:
+            self.repeated_issues += 1
+        else:
+            self.repeated_issues = 0
+        repeated = self.rejected_answer == signature or self.repeated_issues >= 2
         self.rejected_answer = signature
         return repeated
 

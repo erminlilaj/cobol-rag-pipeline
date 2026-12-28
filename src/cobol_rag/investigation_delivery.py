@@ -600,3 +600,30 @@ def render_measurement(record, eid, count_only):
         owners = ', '.join(values) if record['scope'] == 'named' else f'all {len(values)} analyzed programs'
         label = owners if operation == 'value' else f'Total for {owners}'
     return f"{label} — {value:,} {record['unit']}. [{eid}]"
+
+
+_STOP_REASONS = {
+    'stopped_deadline': 'The investigation reached its time limit.',
+    'stopped_context_limit': 'The evidence packet exceeded the model context window.',
+    'stopped_model_limit': 'The investigation reached its model request limit.',
+    'stopped_tool_limit': 'The investigation reached its lookup limit.',
+    'stopped_no_progress': 'Further steps produced no new evidence.',
+    'stopped_repeated_answer': 'Repeated revisions failed the same verification checks.',
+    'stopped_repeated_protocol_error': 'The model repeatedly returned an invalid response format.',
+    'stopped_repeated_request': 'The model repeated a previous request.',
+    'stopped_review_protocol_error': 'The reviewer did not return a usable verdict.',
+    'stopped_bounded_source_exploration': 'The investigation reached its source exploration limit.',
+}
+
+
+def failure_summary(trace, calls, lookups, records):
+    """Explain observable failures without quoting model drafts or raw exceptions."""
+    reason = next((_STOP_REASONS[row['status']] for row in reversed(trace)
+                   if row.get('status') in _STOP_REASONS), '')
+    parts = [reason]
+    if trace and trace[-1].get('status') == 'partial_synthesis_rejected':
+        parts.append('The partial answer also failed verification.' if reason else
+                     'The partial answer failed verification.')
+    parts.append('I could not verify an answer.')
+    parts.append(f'Model requests: {calls}. Tool calls: {lookups}. Evidence records collected: {records}.')
+    return ' '.join(filter(None, parts))

@@ -77,3 +77,12 @@ def test_operation_scan_keeps_embedded_sql_and_cics_verbs_out_of_file_io():
     assert [(row['operation'], row['line'], row['line_end']) for row in found] == [
         ('EXEC SQL', 1, 2), ('EXEC CICS', 5, 5), ('EXEC SQL INCLUDE', 8, 8),
         ('OPEN', 9, 9), ('READ', 10, 10), ('FILE STATUS', 13, 13)]
+
+
+def test_failure_reports_observed_stop_and_recovery_without_raw_errors():
+    from cobol_rag.investigation_delivery import failure_summary
+    trace = [{'status': 'stopped_deadline'}, {'status': 'partial_synthesis_rejected', 'error': 'private'}]
+    text = failure_summary(trace, 4, 2, 8)
+    assert 'time limit' in text and 'partial answer' in text and 'private' not in text
+    assert 'records collected: 8' in text
+    assert 'time limit' not in failure_summary([], 1, 0, 0)

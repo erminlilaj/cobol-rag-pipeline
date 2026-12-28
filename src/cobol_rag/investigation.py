@@ -19,7 +19,7 @@ from cobol_rag.progress import emit as emit_progress, think as stream_thought
 from cobol_rag.investigation_protocol import decision_schema, tool_help, TOOL_SCHEMAS, TABLE_INFO, REQUEST, TOOL_BATCH_LIMIT, normalize_optional_nulls
 from cobol_rag.conversation_memory import reference_context
 from cobol_rag.investigation_context import prepare_prompt, source_spans, visible_source_addresses
-from cobol_rag.investigation_delivery import (COMPARED_TABLE_WORDS, MAX_STRUCTURED_MEMBERS, compared_table, exact_collections,
+from cobol_rag.investigation_delivery import (COMPARED_TABLE_WORDS, MAX_STRUCTURED_MEMBERS, compared_table, exact_collections, failure_summary,
                                              measurement_answer, render_collection, structured_answer, supports_record_count)
 from cobol_rag.investigation_tools import same_order  # noqa: F401  (used by checks and tests)
 from cobol_rag.investigation_recovery import (ExplorationProgress, RetryProgress, evidence_progress, generation_repeated,
@@ -1892,7 +1892,7 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
     if candidate is None:
         if trace and trace[-1].get('status') == 'partial_synthesis_rejected':
             errors = [trace[-1]['error']]
-        return {'answer': 'The investigation ended without a verified answer.',
+        return {'answer': failure_summary(trace, budget.calls, tool_calls, len(tools.evidence)),
                 'mode': 'clarification', 'status': 'failed', 'errors': errors or ['budget_exhausted'],
                 'evidence_ids': [], 'tools': tools, 'trace': trace, 'model_calls': budget.calls, 'tool_calls': tool_calls,
                 'requirements': requirements}

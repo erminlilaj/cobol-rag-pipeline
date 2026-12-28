@@ -46,6 +46,8 @@ class Expectation:
     count: int | None = None                   # a number that must appear as a standalone number
     absent: str | None = None                  # a name the answer must report as not present
     note: str = ''
+    unit: str | None = None
+    comparison_group: frozenset = frozenset()
 
 
 def tokens(text: str) -> list[str]:
@@ -79,6 +81,17 @@ def check_answer(expected: Expectation, answer: str, programs: frozenset = froze
         numbers = {number.replace(',', '') for number in re.findall(r'(?<![\w.])\d[\d,]*(?![\w])', answer)}
         if str(expected.count) not in numbers:
             failures.append(f'does not state the count {expected.count}')
+    if expected.unit and expected.count is not None:
+        text = re.sub(r'(?<=\d),(?=\d)', '', re.sub(r'[*\x60]', '', answer))
+        pattern = rf'(?<![\w.]){expected.count}\s+{re.escape(expected.unit)}\b'
+        if not re.search(pattern, text, re.I):
+            failures.append(f'expected {expected.count} {expected.unit} together')
+        elif expected.comparison_group:
+            statements = re.split(r'[.!?;\n]+', text)
+            if not any(re.search(pattern, line, re.I)
+                       and set(tokens(line)) & expected.comparison_group == expected.include
+                       for line in statements):
+                failures.append('Expected extreme and tied programs must be linked to the measured value')
     if expected.absent is not None:
         name = expected.absent.upper()
         negated = bool(NEGATION & present) or "N'T" in upper
@@ -195,7 +208,56 @@ def jcl_dd_dataset(tools, program, ddname, job=None, step=None):
     return Expectation(include_text=frozenset(datasets), note=f'dataset of DD {ddname}')
 
 
+def program_measurement(tools, programs, measure, operation='value'):
+    """Read the artifacts directly, independently of the RAG measurement executor."""
+    units = {'total_lines': 'physical source lines', 'total_procedure_paragraphs': 'source procedure paragraphs',
+             'CALL': 'COBOL CALL', 'CICSLINK': 'CICS LINK', 'CICSXCTL': 'CICS XCTL'}
+    if measure not in units or not programs or operation not in {'value', 'maximum', 'minimum', 'sum'}:
+        raise ValueError('Specify a supported measurement and aggregation.')
+    if operation == 'value' and len(programs) != 1:
+        raise ValueError('A single value requires one program.')
+    values = {}
+    for program in programs:
+        try:
+            if measure.startswith('total_'):
+                value = tools.load(program, 'program.comments.json')['metrics'][measure]
+            else:
+                records = tools.load(program, 'architecture.call_parameters.json')['calls']
+                value = sum(record['call_type'] == measure for record in records)
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            raise SkipCase(f'No independent {measure} measurement for {program}: {exc}') from exc
+        if type(value) is not int:
+            raise SkipCase(f'Missing {measure} for {program}')
+        values[program] = value
+    if operation in {'maximum', 'minimum'}:
+        count = (max if operation == 'maximum' else min)(values.values())
+        names = {p for p, value in values.items() if value == count}
+    else:
+        count, names = sum(values.values()), set(programs)
+    return Expectation(include=frozenset(names), count=count, unit=units[measure],
+                       comparison_group=frozenset(programs) if operation in {'maximum', 'minimum'} else frozenset(),
+                       note=f'{operation} of {measure} across {len(values)} programs')
+
+
+def copybook_set(tools, program, operation='all', other=None):
+    names = set(_copybooks(tools, program))
+    if operation == 'shared_elsewhere':
+        others = set()
+        for owner in tools.programs:
+            if owner != program:
+                others.update(_copybooks(tools, owner))
+        names.intersection_update(others)
+    elif operation == 'exclusive' and other:
+        names.difference_update(_copybooks(tools, other))
+    elif operation != 'all':
+        raise ValueError('Specify all, shared_elsewhere or exclusive with a second program.')
+    if not names:
+        raise SkipCase('Review the empty set and its coverage manually.')
+    return Expectation(include=frozenset(names), note=f'{operation} copybooks of {program}')
+
+
 ORACLES: dict[str, Callable[..., Expectation]] = {
+    'program_measurement': program_measurement, 'copybook_set': copybook_set,
     'call_targets': call_targets, 'shared_call_targets': shared_call_targets,
     'exclusive_call_targets': exclusive_call_targets, 'callers_of': callers_of,
     'shared_copybooks': shared_copybooks, 'first_copybooks': first_copybooks,

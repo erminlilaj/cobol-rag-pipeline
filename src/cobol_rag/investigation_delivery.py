@@ -22,9 +22,20 @@ def collection_scope(recipe):
     return {args.get('table', tool)}, {program.upper() for program in args.get('programs', [])}
 
 
+def supports_record_count(recipe):
+    """Owner filters still leave one metrics record per program, never a measurement."""
+    args = recipe.get('args', {})
+    if recipe.get('tool') == 'select':
+        return supports_record_count(args['parent'])
+    return args.get('table') != 'metrics' or any(
+        predicate.get('field') in METRIC_DEFINITIONS for predicate in args.get('where', []))
+
+
 def exact_collections(request, tools, named_programs):
     """Yield reviewable candidates, never infer missing rows or choose among recipes."""
     if not request or request.get('scope') != 'corpus' or request.get('output') not in {'count', 'list'}:
+        return []
+    if request.get('measure'):
         return []
     if any(request.get(key) for key in ('call_relation', 'call_relations', 'jcl_detail', 'job_inventory')):
         return []
@@ -34,7 +45,10 @@ def exact_collections(request, tools, named_programs):
         return []
     candidates = {}
     for eid, row in tools.evidence.items():
-        if row.get('_artifact') != 'verified_collection_operation' or row.get('relation'):
+        if row.get('_artifact') != 'verified_collection_operation':
+            continue
+        if row.get('relation') and not (semantics == 'set_comparison' and row['recipe']['tool'] == 'compare'
+                                        and row['recipe']['args'].get('field') == 'name'):
             continue
         rid = row['result_id']
         if rid not in tools.memory['collections']:
@@ -48,7 +62,13 @@ def exact_collections(request, tools, named_programs):
         if (semantics == 'set_comparison') != is_comparison:
             continue
         unit = ('distinct ' + TABLE_INFO.get(table, (row['unit'],))[0]) if is_comparison else row['unit']
+        if table == 'calls' and is_comparison:
+            unit = 'distinct call targets'
         if output == 'count':
+            # A metrics row describes one program. Only filtered program counts
+            # can use the number of matching rows as the requested quantity.
+            if not supports_record_count(recipe):
+                continue
             if request.get('offset', 0) or request.get('limit') is not None or request.get('analysis_checks'):
                 continue
         elif not _renderable_list(request, row, table):
@@ -70,12 +90,23 @@ def _renderable_list(request, row, table):
         return False
     if total == 0 and table in {'jcl_steps', 'jcl_jobs'}:
         return bool(row.get('jcl_coverage'))
-    if table not in NAMED_TABLES | {'inventory'} or request.get('analysis_checks'):
+    compared_calls = table == 'calls' and row['recipe']['tool'] == 'compare'
+    if (not compared_calls and table not in NAMED_TABLES | {'inventory'}) or request.get('analysis_checks'):
         return False
     if row['recipe']['tool'] == 'compare' and row['recipe']['args'].get('field', 'name') != 'name':
         return False
     names = [member.get('name') for member in row['member_rows']]
     return len(names) == returned and all(isinstance(name, str) and name for name in names)
+
+
+def operation_is_shared_across_corpus(recipe):
+    if recipe['tool'] != 'compare' or recipe['args']['operation'] != 'intersection':
+        return False
+    right = recipe['args']['right']
+    _, owners = collection_scope(recipe['args']['left'])
+    return (right['tool'] == 'query' and not right['args'].get('programs')
+            and any(f['field'] == 'program' and f['op'] == 'neq' and owners == {f['value']}
+                    for f in right['args'].get('where', [])))
 
 
 def render_collection(selection, output, *, count_only=False):
@@ -109,6 +140,7 @@ def render_collection(selection, output, *, count_only=False):
                 noun = 'step' if linked == 1 else 'steps'
                 answer += f' The corpus records {linked} linked {noun} for {program} before any query filters.'
         return answer
+    recipe = row['recipe']
     members = []
     for member in row['member_rows']:
         provenance = []
@@ -121,9 +153,11 @@ def render_collection(selection, output, *, count_only=False):
             if source.get('source_file') and source.get('program') and source['program'] != origin:
                 locator = f'{source["program"]} ({locator})'
             provenance.append(locator)
+        if operation_is_shared_across_corpus(recipe) and len(set(provenance)) > 4:
+            examples = list(dict.fromkeys(provenance))[:4]
+            provenance = examples + ['additional sites in evidence']
         sources = f' · {", ".join(dict.fromkeys(provenance))}' if provenance else ''
         members.append(f'- {member["name"]}{sources}')
-    recipe = row['recipe']
     operation = recipe['args'].get('operation') if recipe['tool'] == 'compare' else None
     if operation == 'difference':
         _, left_owners = collection_scope(recipe['args']['left'])
@@ -131,6 +165,8 @@ def render_collection(selection, output, *, count_only=False):
     else:
         label = {'intersection': 'Shared', 'union': 'Combined'}.get(operation, 'Verified')
         title = f'{label} {unit}{scope}'
+    if operation_is_shared_across_corpus(recipe):
+        title = f'{unit.capitalize()}{scope} also recorded in other programs'
     return f'{title} [{eid}]\n\n' + '\n'.join(members)
 
 
@@ -484,3 +520,72 @@ def full_list(question, request, tools, trace, reviewed):
     execution = {'recipe': row['recipe'], 'unit': unit, 'table': next(iter(tables)), 'programs': sorted(owners),
                  'exact_matching_records': total, 'offset': 0, 'returned': total}
     return ('full_list', row['result_id']), candidate, execution
+
+
+def measurement_answer(question, request, tools, reviewed, count_only):
+    """Compute one typed measurement. Missing input makes the entire result unavailable."""
+    if not request or request.get('scope') != 'corpus' or request.get('output') != 'count':
+        return None
+    measure = request.get('measure')
+    operation = request.get('aggregation')
+    if not measure or operation not in {'value', 'sum', 'maximum', 'minimum'}:
+        return None
+    if request.get('analysis_checks') or request.get('limit') or request.get('offset'):
+        return None
+    scope = request.get('measurement_scope')
+    programs = programs_named(tools, request['resolved_question'])
+    if scope == 'whole_corpus' and not programs and not programs_named(tools, question):
+        programs = list(tools.programs)
+    elif scope != 'named' or not set(programs_named(tools, question)).issubset(programs):
+        return None
+    if not programs or (operation == 'value' and len(programs) != 1):
+        return None
+    key = ('measurement', measure, operation, tuple(programs))
+    if key in reviewed:
+        return None
+    reviewed.add(key)
+    values = {}
+    try:
+        if measure in METRIC_DEFINITIONS:
+            unit, source = METRIC_DEFINITIONS[measure]
+            for program in programs:
+                rows = tools.rows(program, 'metrics')
+                if len(rows) != 1 or type(rows[0].get(measure)) is not int:
+                    return None
+                values[program] = rows[0][measure]
+        elif measure in {'CALL', 'CICSLINK', 'CICSXCTL'}:
+            source = 'architecture.call_parameters.json'
+            unit = {'CALL': 'COBOL CALL', 'CICSLINK': 'CICS LINK', 'CICSXCTL': 'CICS XCTL'}[measure] + ' sites'
+            for program in programs:
+                rows = tools.rows(program, 'calls')
+                if any(not row.get('call_type') for row in rows):
+                    return None
+                sites = [(row.get('source_file'), row.get('line_start')) for row in rows
+                         if row['call_type'] == measure]
+                if any(line is None for _, line in sites) or len(set(sites)) != len(sites):
+                    return None
+                values[program] = len(sites)
+        else:
+            return None
+    except (ToolError, OSError, ValueError, KeyError):
+        return None
+    owners = ', '.join(programs) if scope == 'named' else f'all {len(programs)} analyzed programs'
+    if operation in {'maximum', 'minimum'}:
+        value = (max if operation == 'maximum' else min)(values.values())
+        winners = [name for name, count in values.items() if count == value]
+        if len(winners) > MAX_STRUCTURED_MEMBERS:
+            return None
+        label = f"{operation.capitalize()} among {owners} — {', '.join(winners)}"
+    else:
+        value = sum(values.values())
+        label = owners if operation == 'value' else f'Total for {owners}'
+    execution = dict(measure=measure, aggregation=operation, unit=unit, scope=scope,
+                     program_count=len(programs), value=value, source_artifact=source)
+    if scope == 'named':
+        execution['programs'] = programs
+    eid = tools.register(dict(execution, _artifact='verified_measurement', source_artifacts=[source],
+                              values=values))
+    answer = str(value) if count_only else f'{label} — {value:,} {unit}. [{eid}]'
+    candidate = dict(action='final', mode='technical', status='complete', collection_output='count',
+                     evidence_ids=[eid], answer=answer)
+    return key, candidate, execution

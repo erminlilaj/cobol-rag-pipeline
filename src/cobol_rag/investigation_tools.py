@@ -1539,8 +1539,26 @@ class EvidenceTools:
             target = args.pop('target')
             return self.execute('query', {**args, 'programs': args.get('programs') or list(self.programs),
                 'table': 'calls', 'where': [{'field': 'target', 'op': 'in' if isinstance(target, list) else 'eq', 'value': target}]})
-        if tool in {'connections', 'inventory', 'query', 'select', 'compare', 'compare_groups', 'compare_programs', 'compare_many'}:
-            if any(k in args for k in ('parent', 'left', 'right', 'displayed_ids')):
+        if tool == 'shared_elsewhere':
+            saved = self.saved(args.get('result_id'))
+            parent = saved['recipe']
+            table = parent['args'].get('table')
+            owners = parent['args'].get('programs', [])
+            if parent['tool'] != 'query' or table not in {'copybooks', 'calls'} or len(owners) != 1:
+                raise ToolError('Use a saved copybook or outgoing calls query for one program.')
+            if args.get('basis') not in {'displayed', 'collection'}:
+                raise ToolError('Choose displayed or collection.')
+            if args['basis'] == 'displayed' and not saved.get('displayed_ids'):
+                raise ToolError('No displayed members to compare.')
+            left = {'tool': 'select', 'args': {'parent': parent, 'basis': args['basis'],
+                                               'displayed_ids': saved['displayed_ids']}}
+            right = {'tool': 'query', 'args': {'table': table, 'where': [
+                {'field': 'program', 'op': 'neq', 'value': owners[0]}]}}
+            args = {'left': left, 'right': right, 'operation': 'intersection', 'field': 'name',
+                    'limit': args.get('limit', 100), 'offset': args.get('offset', 0)}
+        if tool in {'connections', 'inventory', 'query', 'select', 'compare', 'compare_groups', 'compare_programs', 'compare_many', 'shared_elsewhere'}:
+            shared = tool == 'shared_elsewhere'
+            if not shared and any(k in args for k in ('parent', 'left', 'right', 'displayed_ids')):
                 raise ToolError('Internal replay fields cannot be supplied by the model.')
             direct = tool == 'compare_programs'
             grouped = tool == 'compare_groups'
@@ -1582,9 +1600,18 @@ class EvidenceTools:
                 saved = self.saved(args.pop('result_id', ''))
                 if args.get('basis') not in {'collection', 'displayed'}:
                     raise ToolError('Select basis must be collection or displayed.')
+                page = saved.get('displayed_page') or {}
+                # An exact continuation offset is outside the visible subset.
+                # Preserve displayed semantics for every in-page refinement.
+                if (args['basis'] == 'displayed' and args.get('offset', 0) > 0
+                        and args['offset'] == page.get('next_offset')
+                        and not args.get('where') and not args.get('order_by')):
+                    args['basis'] = 'collection'
                 args['parent'] = saved['recipe']
                 args['displayed_ids'] = saved['displayed_ids']
-            if tool == 'compare' and not (grouped or direct or many):
+            if shared:
+                tool = 'compare'
+            elif tool == 'compare' and not (grouped or direct or many):
                 args['left'] = self.saved(args.pop('left_id', ''))['recipe']
                 args['right'] = self.saved(args.pop('right_id', ''))['recipe']
             offset, limit = args.pop('offset', 0), args.pop('limit', 100)
@@ -1596,6 +1623,8 @@ class EvidenceTools:
             recipe = {'tool': tool, 'args': args}
             self.field_corrections = {}
             rows, fingerprint = self.evaluate(recipe)
+            if shared and self.__dict__.get('corpus_gaps', {}).get(table):
+                raise ToolError('Missing analysis for one or more programs. Shared membership is incomplete.')
             corrections = dict(self.field_corrections)
             shown = rows[offset:offset + limit]
             rid = digest((recipe, fingerprint, offset, limit))

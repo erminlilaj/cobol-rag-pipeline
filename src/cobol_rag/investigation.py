@@ -20,7 +20,7 @@ from cobol_rag.investigation_protocol import decision_schema, tool_help, TOOL_SC
 from cobol_rag.conversation_memory import reference_context
 from cobol_rag.investigation_context import prepare_prompt, source_spans, visible_source_addresses
 from cobol_rag.investigation_delivery import (COMPARED_TABLE_WORDS, MAX_STRUCTURED_MEMBERS, compared_table, exact_collections,
-                                             render_collection, structured_answer)
+                                             measurement_answer, render_collection, structured_answer, supports_record_count)
 from cobol_rag.investigation_tools import same_order  # noqa: F401  (used by checks and tests)
 from cobol_rag.investigation_recovery import (ExplorationProgress, RetryProgress, evidence_progress, generation_repeated,
     OUTPUT_TRUNCATED, cited_source_context, recovery_source_evidence, source_preview_chars, outline_followups, source_address, source_row, source_window_already_read, unresolved_source_searches)
@@ -160,7 +160,9 @@ Metrics retain exact labels and provenance: LOC, physical lines, paragraphs and 
 are different units. Source excerpts must contain actual text, not just line numbers or citations.
 
 For collections, programs selects owners, where filters record properties. Count queries may
-use limit=0: total_matches is the count; returned=0 is not absence. Lists require the requested
+use limit=0 for record counts only. For metrics read the requested field from detail rows;
+never count metric records as lines or paragraphs. For record counts use total_matches.
+Having returned=0 does not imply absence. Lists require the requested
 members, not only counts. Select the requested filters/order/page into a result_id; alphabetical
 order is order_by=name. An unlimited list requires all matching pages except very large
 corpus-wide file inventories: show a verified page, exact total, next offset, and status=partial.
@@ -1804,6 +1806,13 @@ def answer_checks(question, candidate, tools, requirements, request=None):
         if artifacts_used and artifacts_used <= {'program.summary.json'}:
             reasons.append('Detailed explanation has only overview evidence; retrieve relevant behavior or source evidence before claiming completeness.')
     reasons.extend(metric_label_errors(cleaned, cited_rows))
+    if count_only and candidate.get('status') == 'complete':
+        for row in cited_rows:
+            recipe = row.get('recipe') or {}
+            if not supports_record_count(recipe):
+                if not row.get('member_rows') or row.get('unit', '').lower() in cleaned.lower():
+                    reasons.append('Read the requested metric field. The row count measures programs only.')
+                    break
     if ids and all(tools.evidence[i].get('_artifact') == 'verified_collection_operation' and
                    not tools.evidence[i].get('member_rows') for i in ids):
         totals = {str(tools.evidence[i]['total_matches']) for i in ids}
@@ -1885,7 +1894,8 @@ def answer_checks(question, candidate, tools, requirements, request=None):
                 reasons.append('Requested page differs from the cited result. Select the requested offset and limit before answering; do not substitute a larger inventory.')
             if request.get('order_by') and any(not same_order(b.get('recipe', {}).get('args', {}).get('order_by', 'name'), request['order_by']) for b in bundles):
                 reasons.append('Requested ordering differs from the cited result; select with the requested order_by before answering.')
-    if candidate.get('collection_output') == 'list' and cited_results:
+    if (candidate.get('collection_output') == 'list' and cited_results
+            and (request or {}).get('collection_semantics') != 'narrative'):
         if not bundles:
             reasons.append('List output needs the collection_evidence_id to verify page completeness.')
         if request and request.get('limit') is None and len(bundles) == 1:
@@ -1926,7 +1936,13 @@ def answer_checks(question, candidate, tools, requirements, request=None):
     validation = validate_plan_answer(QueryPlan(response_contract=contract), cleaned)
     reasons.extend(validation.reasons)
     if contract.format == 'count' and cleaned.isdigit():
-        counts = {r.get('total_matches') for i,r in tools.evidence.items() if i in ids and r.get('_artifact') == 'verified_collection_operation'}
+        counts = set()
+        for row in cited_rows:
+            if row.get('_artifact') == 'verified_measurement':
+                counts.add(row['value'])
+            elif row.get('_artifact') == 'verified_collection_operation':
+                if supports_record_count(row.get('recipe') or {}):
+                    counts.add(row['total_matches'])
         if int(cleaned) not in counts:
             reasons.append('count_not_computed_by_tool')
     wording = (question, (request or {}).get('resolved_question'))
@@ -1944,8 +1960,13 @@ def deliver_exact_collection(question, request, requirements, tools, named_progr
     """
     if budget.calls >= budget.maximum - budget.output_reserve or time.monotonic() >= budget.deadline:
         return None
+    measurement = measurement_answer(question, request, tools, reviewed, response_contract(question).format == 'count')
     selections = exact_collections(request, tools, named_programs)
-    if len(selections) == 1:
+    if measurement:
+        key, candidate, execution = measurement
+        output = 'count'
+        rid = None
+    elif len(selections) == 1:
         selected = selections[0]
         eid, row, table, owners, unit = selected
         rid = row['result_id']
@@ -2027,6 +2048,14 @@ Preserve every identifier, condition, ordering and requested format. Resolve pro
 most recent relevant request/answer, including unanswered requests. A new explicit topic overrides
 old topics. Never omit an explicitly named program or entity from CURRENT QUESTION.
 Do not carry a previous count operation into a new list question.
+For a single requested measurement use output=count, measure, aggregation and measurement_scope.
+Use physical_source_lines for source line counts, source_procedure_paragraphs for source paragraphs,
+mapa_loc or mapa_paragraphs for explicit MAPA metrics, graph_nodes for CFG node counts.
+CALL counts literal COBOL CALL sites only. CICSLINK and CICSXCTL count their respective sites.
+Use aggregation=value for one program, sum for a combined total, maximum/minimum for an extreme
+including ties. Use measurement_scope=named for explicit programs or whole_corpus only for
+an explicit corpus-wide measurement. Omit these fields for filtered subsets, distinct targets,
+rankings, lists, multiple measures or explanations. Never turn a measure into a record count.
 Which entities asks for a list, not examples. Parameters or explanations can use output=other.
 "Which fields" asks for a list of field names, including when the question also
 names an interface, data group, map row or program.
@@ -2049,6 +2078,8 @@ Use collection_semantics=narrative when a list is only the presentation of an
 explanation/trace assembled from supporting observations, not an exhaustive member inventory.
 Set analysis_checks to the relevant checks among condition_scope, flow_destinations,
 storage_effects and execution_environment when those aspects are requested.
+For calculations and business rules include condition_scope and flow_destinations. Check
+entry guards, branches bypassing assignments and later overwrites before generalizing a formula.
 Paragraph callers reached by PERFORM are INTERNAL flow relationships: do not create
 an external call_relation for a paragraph or a question about its performed range.
 questions about particular program contents still require corpus evidence. Social requests
@@ -2716,7 +2747,9 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
                 args = call.get('args', {})
                 local_tool = call.get('tool') in {'describe', 'search', 'files', 'variable_access', 'flow_edges', 'copybooks'}
                 local_query = call.get('tool') == 'query' and args.get('table') not in {'calls', 'connections'}
-                if len(explicit_programs) == 1 and 'programs' not in args and (local_tool or local_query):
+                owner_filter = any(f.get('field') == 'program' for f in args.get('where', []))
+                if (len(explicit_programs) == 1 and 'programs' not in args and (local_tool or local_query)
+                        and not owner_filter and (request or {}).get('measurement_scope') != 'whole_corpus'):
                     args['programs'] = explicit_programs
                     trace.append({'scope_repair': {'tool': call['tool'], 'programs': explicit_programs,
                                                    'basis': 'single explicitly named analyzed program'}})
@@ -2733,6 +2766,9 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
                                    and len(args.get('programs') or tools.programs) > 2)
                     needed = 25 if broad_files else min(request.get('limit') or 100, 100)
                     args['limit'] = needed if broad_files else max(args.get('limit', needed), needed)
+                if (call.get('tool') == 'query' and call['args'].get('table') == 'metrics'
+                        and call['args'].get('limit') == 0 and not supports_record_count(call)):
+                    call['args']['limit'] = 100
                 if request and request.get('output') == 'count' and (
                         call.get('tool') == 'files' or
                         (call.get('tool') == 'query' and call['args'].get('table') == 'files')):

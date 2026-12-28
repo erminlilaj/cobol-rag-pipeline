@@ -229,3 +229,106 @@ def test_a_back_reference_without_a_previous_list_never_ranks_the_corpus(corpus)
     tools = EvidenceTools(AppConfig())
     request = rank_request('Which of them is largest?') | {'limit': 1}
     assert ranking_programs(request, 'Which of them is largest?', tools) is None
+
+
+def measure(question, field, operation='value', scope='named'):
+    request = dict(resolved_question=question, scope='corpus', output='count', limit=None,
+                   measure=field, aggregation=operation, measurement_scope=scope)
+    return investigate(question, AppConfig(), budget=PhaseBudget([dict(passed=True, issues=[])]),
+                       resolved_request=request)
+
+
+@pytest.mark.parametrize('size', [0, 1, 9781])
+def test_measure_reads_the_field_instead_of_counting_rows(corpus, monkeypatch, size):
+    monkeypatch.setitem(SIZES, 'PRGALPHA', size)
+    result = measure('What is the line count of PRGALPHA?', 'physical_source_lines')
+    assert result['status'] == 'complete', result['trace']
+    assert f'{size:,} physical source lines' in result['answer']
+
+
+def test_measure_sums_all_programs_and_preserves_the_unit(corpus):
+    result = measure('Total MAPA LOC in the whole corpus?', 'mapa_loc', 'sum', 'whole_corpus')
+    assert '2,170 MAPA LOC' in result['answer']
+
+
+def test_call_site_maximum_excludes_links_and_keeps_ties(corpus, monkeypatch):
+    for program, types in [('PRGALPHA', ['CALL', 'CICSLINK', 'CICSLINK']), ('PRGBETA', ['CALL'])]:
+        monkeypatch.setitem(DATA, (program, 'calls'),
+                            [dict(call_type=kind, line_start=i + 1) for i, kind in enumerate(types)])
+    result = measure('Which has the most CALL statements, PRGALPHA or PRGBETA?', 'CALL', 'maximum')
+    assert 'PRGALPHA, PRGBETA — 1 COBOL CALL' in result['answer'], result['trace']
+
+
+def test_intersection_delivers_only_shared_call_targets(corpus):
+    question = 'Which programs are called by both PRGALPHA and PRGBETA?'
+    call = dict(tool='compare_programs', args=dict(table='calls', left_value='PRGALPHA',
+                                                  right_value='PRGBETA', operation='intersection'))
+    budget = PhaseBudget([dict(action='tools', calls=[call]), dict(passed=True, issues=[])])
+    result = investigate(question, AppConfig(), budget=budget, resolved_request=comparison_request(question))
+    assert result['status'] == 'complete', result['trace']
+    assert 'SUBY' in result['answer'] and 'SUBX' not in result['answer'] and 'SUBZ' not in result['answer']
+
+
+def test_cross_program_membership_and_next_page(corpus):
+    tools = EvidenceTools(AppConfig())
+    first = tools.execute('query', dict(table='copybooks', programs=['PRGALPHA'], limit=1))
+    rid = first['result_id']
+    shown = tools.execute('shared_elsewhere', dict(result_id=rid, basis='displayed'))
+    assert shown['total_matches'] == 0
+    shared = tools.execute('shared_elsewhere', dict(result_id=rid, basis='collection'))
+    assert [row['name'] for row in shared['rows']] == ['CPYTWO']
+    assert {m['program'] for m in shared['rows'][0]['members']} == {'PRGALPHA', 'PRGBETA'}
+    second = tools.execute('select', dict(result_id=rid, basis='displayed', offset=1))
+    assert [row['name'] for row in second['rows']] == ['CPYTWO']
+
+
+def test_bare_measurement_has_computed_evidence(corpus):
+    result = measure('How many lines does PRGBETA have? Only the count.', 'physical_source_lines')
+    assert result['answer'] == '1200', result['trace']
+
+
+def test_missing_metric_does_not_become_a_zero_or_row_count(corpus):
+    from cobol_rag.investigation_delivery import exact_collections, measurement_answer
+    tools = EvidenceTools(AppConfig())
+    question = 'Number of paragraphs in PRGALPHA?'
+    request = dict(resolved_question=question, scope='corpus', output='count', limit=None)
+    tools.execute('query', dict(table='metrics', programs=['PRGALPHA'], order_by='program'))
+    assert not exact_collections(request, tools, {'PRGALPHA'})
+    request.update(measure='source_procedure_paragraphs', aggregation='value', measurement_scope='named')
+    assert measurement_answer(question, request, tools, set(), False) is None
+
+
+def test_rejected_measurement_falls_back_to_investigation(corpus):
+    question = 'What is the size of PRGALPHA?'
+    budget = PhaseBudget([dict(passed=False, issues=['Ambiguous unit']),
+                          dict(action='final', mode='clarification', status='failed',
+                               answer='Which size metric?', evidence_ids=[])])
+    result = investigate(question, AppConfig(), budget=budget, resolved_request=dict(
+        resolved_question=question, scope='corpus', output='count', limit=None,
+        measure='physical_source_lines', aggregation='value', measurement_scope='named'))
+    assert budget.phases[:2] == ['collection_scope_review', 'decision']
+    assert not any(step.get('status') == 'exact_collection_delivered' for step in result['trace'])
+
+
+def test_followup_intersection_uses_previous_result_in_chat(corpus):
+    from types import SimpleNamespace
+    tools = EvidenceTools(AppConfig())
+    previous = tools.execute('query', dict(table='copybooks', programs=['PRGALPHA']))
+    question = 'Which of those copybooks are used elsewhere?'
+    call = dict(tool='shared_elsewhere', args=dict(result_id=previous['result_id'], basis='displayed'))
+    budget = PhaseBudget([dict(action='tools', calls=[call]), dict(passed=True, issues=[])])
+    result = investigate(question, AppConfig(), state=SimpleNamespace(investigation_memory=tools.memory),
+                         budget=budget, resolved_request=comparison_request(
+                             'Which PRGALPHA copybooks are also used by other programs?'))
+    assert result['status'] == 'complete', result['trace']
+    assert 'CPYTWO' in result['answer'] and 'CPYONE' not in result['answer']
+
+
+def test_owner_filter_cannot_turn_a_measurement_into_a_record_count(corpus):
+    from cobol_rag.investigation_delivery import supports_record_count
+    owner = dict(field='program', op='eq', value='PRGALPHA')
+    query = dict(tool='query', args=dict(table='metrics', where=[owner]))
+    assert not supports_record_count(query)
+    assert not supports_record_count(dict(tool='select', args=dict(parent=query)))
+    query['args']['where'].append(dict(field='physical_source_lines', op='gt', value=25))
+    assert supports_record_count(query)

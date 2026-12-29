@@ -136,19 +136,33 @@ def summary(rows, status, duration):
                 median_seconds=round(statistics.median(times) / 1000, 2) if times else None)
 
 
-def pending_sessions(cases, report):
-    """Restart affected sessions from turn one so the memory context is reproducible."""
-    done = set()
+def resume_plan(cases, report, commit):
+    """Reuse only whole sessions from this build. A crash may truncate the last write."""
     original = {case['id']: case for case in cases}
-    for line in report.read_text(encoding='utf-8').splitlines():
-        row = json.loads(line)
-        case = original.get(row['id'])
-        if not case or any(row.get(k) != case[k] for k in ('question', 'session', 'turn')):
-            raise ValueError('Resume report does not match the benchmark.')
-        if row.get('status') not in {'unresolved', 'skipped'} and row.get('elapsed_ms') is not None:
-            done.add(row['id'])
+    done = {}
+    seen = set()
+    with report.open('rb') as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                if not line.endswith(b'\n'):
+                    break
+                raise
+            case = original.get(row['id'])
+            if not case or row['id'] in seen or any(row.get(k) != case.get(k) for k in (
+                    'question', 'session', 'turn', 'oracle', 'args')):
+                raise ValueError('Resume report does not match the benchmark or repeats a turn.')
+            seen.add(row['id'])
+            if row.get('running_commit') and row['running_commit'] != commit:
+                raise ValueError('Resume report uses a different running commit.')
+            if row.get('status') in {'complete', 'partial', 'failed'} and row.get('elapsed_ms') is not None:
+                if not commit or row.get('running_commit') != commit:
+                    raise ValueError('Cannot verify the build of a prior answer.')
+                done[row['id']] = row
     pending = {case['session'] for case in cases if case['id'] not in done}
-    return [case for case in cases if case['session'] in pending]
+    return ([done[c['id']] for c in cases if c['session'] not in pending],
+            [c for c in cases if c['session'] in pending])
 
 
 def main():
@@ -178,23 +192,30 @@ def main():
         return 0
     if not args.report:
         parser.error('Provide a new --report JSONL path for live results.')
-    if args.resume:
-        cases = pending_sessions(cases, args.resume)
-        if not cases:
-            print('No interrupted conversations.')
-            return 0
     from cobol_rag.config import load_config
     from cobol_rag.investigation_tools import EvidenceTools
     base = args.url.rstrip('/')
     health = key.http_json('GET', base + '/api/health', timeout=10)[1]
     if not health.get('memory_enabled') or health.get('version', {}).get('restart_needed'):
         parser.error('Conversation replay requires memory enabled and the running build in sync.')
+    commit = health.get('version', {}).get('running_commit')
+    if not commit:
+        parser.error('Cannot identify the running commit.')
+    rows = []
+    if args.resume:
+        rows, cases = resume_plan(cases, args.resume, commit)
+        if not cases:
+            print('No interrupted conversations.')
+            return 0
     tools = EvidenceTools(load_config(args.config))
     if not tools.programs:
         parser.error('Run in the API environment with the benchmark corpus mounted.')
-    rows = []
     with args.report.open('x', encoding='utf-8') as output:
+        for prior in rows:
+            print(json.dumps(prior, ensure_ascii=False), file=output, flush=True)
         for row in replay(cases, tools, base):
+            if row.get('running_commit', commit) != commit:
+                raise RuntimeError('Running commit changed during replay. Stopping before mixing builds.')
             print(json.dumps(row, ensure_ascii=False), file=output, flush=True)
             print(row['id'], row['status'], row['grade'], row['elapsed_ms'], flush=True)
             rows.append(row)

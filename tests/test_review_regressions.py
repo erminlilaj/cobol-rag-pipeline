@@ -97,7 +97,7 @@ def test_replay_isolates_unknown_requests_and_can_resume_by_session(tmp_path, co
     from urllib.error import HTTPError
     import json
     from test_chat_benchmark import reply, replay
-    from cobol_rag.chat_benchmark import pending_sessions
+    from cobol_rag.chat_benchmark import resume_plan
     cases = [dict(id=str(n), session=group, turn=turn, question=str(n))
              for n, (group, turn) in enumerate([(1, 1), (1, 2), (1, 3), (2, 1)])]
 
@@ -113,7 +113,7 @@ def test_replay_isolates_unknown_requests_and_can_resume_by_session(tmp_path, co
         'complete', 'failed' if code else 'unresolved', 'complete' if code else 'skipped', 'complete']
     report = tmp_path / 'old.jsonl'
     report.write_text('\n'.join(map(json.dumps, results)))
-    assert pending_sessions(cases, report) == cases[:3]
+    assert resume_plan(cases, report, 'test')[1] == cases[:3]
 
 
 def test_valid_previous_measurement_and_mixed_targets(corpus, monkeypatch):
@@ -149,3 +149,67 @@ def test_long_pagination_retains_displayed_membership(corpus, monkeypatch):
         page = tools.execute('select', dict(result_id=page['result_id'], basis='displayed', offset=offset, limit=1))
     shared = tools.execute('shared_elsewhere', dict(result_id=page['result_id'], basis='displayed'))
     assert [row['name'] for row in shared['rows']] == ['BOOK9']
+
+
+def test_chained_measurements_keep_input_scope_and_reject_swaps(corpus):
+    from types import SimpleNamespace
+    from cobol_rag.conversation_memory import reference_context
+    names = ['PRGALPHA', 'PRGGAMMA']
+
+    def ask(state, resolved, aggregation):
+        q = 'Which of them has the ' + ('most' if aggregation == 'maximum' else 'fewest') + ' lines?'
+        return investigate(q, AppConfig(), state=state, budget=PhaseBudget([dict(passed=True, issues=[])]),
+                           resolved_request=dict(scope='corpus', output='count', resolved_question=resolved,
+                                                 measure='physical_source_lines', aggregation=aggregation,
+                                                 measurement_scope='named'))
+
+    first = ask(previous_turn(names), 'Compare PRGALPHA and PRGGAMMA', 'maximum')
+    memory = first['tools'].memory
+    assert reference_context(memory)['subject']['programs'] == names
+    state = SimpleNamespace(investigation_memory=memory)
+    assert ask(state, 'Compare PRGBETA and PRGDELTA', 'minimum')['status'] != 'complete'
+    next_result = ask(state, 'Which of them has the fewest lines?', 'minimum')
+    assert next_result['status'] == 'complete' and 'PRGGAMMA' in next_result['answer']
+
+
+def test_count_replays_filter_but_empty_page_stays_empty(corpus):
+    from test_structured_answers import EvidenceTools
+    from cobol_rag.investigation_delivery import previous_programs
+    tools = EvidenceTools(AppConfig())
+    args = dict(programs=['PRGALPHA', 'PRGBETA', 'PRGGAMMA', 'PRGDELTA'], table='metrics',
+                order_by='program', where=[dict(field='physical_source_lines', op='gt', value=250)])
+    tools.execute('query', dict(args, limit=0))
+    assert previous_programs(tools) == ['PRGALPHA', 'PRGBETA', 'PRGDELTA']
+    tools.execute('query', dict(args, limit=1, offset=3))
+    assert previous_programs(tools) is None
+
+
+def test_absence_uses_manual_for_ambiguous_language():
+    from test_chat_benchmark import reply, score
+    from types import SimpleNamespace
+    case = dict(oracle='registry_absent', args=dict(name='NOPGM'))
+    def grade(text):
+        return score(case, reply(text), SimpleNamespace(programs=['OTHER']))[0]
+    assert grade('No program named NOPGM was found in the corpus.') == 'checks_passed'
+    assert grade('NOPGM does not appear in the corpus. [Source 2]') == 'checks_passed'
+    assert grade('NOPGM exists. It has no calls.') == 'check_failed'
+    assert grade('I could find nothing matching NOPGM.') == 'manual'
+    assert grade('NOPGM is absent from the call registry but is present in the corpus.') == 'manual'
+
+
+def test_resume_carries_sessions_and_checks_build_and_truncation(tmp_path):
+    import json
+    from cobol_rag.chat_benchmark import resume_plan
+    cases = [dict(id=str(n), session=n, question='Q', turn=1) for n in range(3)]
+    report = tmp_path / 'old'
+    rows = [dict(c, status='complete', elapsed_ms=11, running_commit='abc') for c in cases]
+    report.write_bytes(json.dumps(rows[0]).encode() + b'\n{"answer":"\xe2')
+    kept, todo = resume_plan(cases, report, 'abc')
+    assert kept == rows[:1] and todo == cases[1:]
+    report.write_text('\n'.join(map(json.dumps, kept + rows[1:2])))
+    assert resume_plan(cases, report, 'abc') == (rows[:2], cases[2:])
+    with pytest.raises(ValueError, match='commit'):
+        resume_plan(cases, report, 'def')
+    report.write_text('broken\n' + json.dumps(rows[0]))
+    with pytest.raises(json.JSONDecodeError):
+        resume_plan(cases, report, 'abc')

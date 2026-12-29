@@ -1900,6 +1900,7 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
     if rid:
         tools.memory['last_result_id'] = rid
         if candidate.get('collection_output') == 'count' or parse_response_contract(question).format == 'count':
+            tools.memory['collections'][rid]['count_only'] = True
             tools.memory['collections'][rid]['displayed_ids'] = []
             tools.memory['collections'][rid]['preview'] = []
             tools.memory['collections'][rid]['displayed_page'] = None
@@ -1914,6 +1915,12 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
                                         'result_id': rid,
                                         'resolved_request': deepcopy(request),
                                         'resolved_question': request['resolved_question'] if request else question}
+        if not rid and candidate.get('status') == 'complete':
+            # Only keep membership, never carry forward values or citation IDs.
+            ids = candidate.get('evidence_ids', [])
+            record = tools.evidence.get(ids[0], {}) if len(ids) == 1 else {}
+            if record.get('_artifact') == 'verified_measurement':
+                tools.memory['last_exchange']['measured_programs'] = list(record['values'])
     return {**candidate, 'tools': tools, 'trace': trace, 'model_calls': budget.calls,
             'tool_calls': tool_calls, 'requirements': requirements, 'errors': []}
 

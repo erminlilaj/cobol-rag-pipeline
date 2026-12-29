@@ -277,15 +277,27 @@ def previous_result(tools):
     return getattr(tools, 'previous_result_id', (tools.memory or {}).get('last_result_id'))
 
 
+def measured_programs(tools):
+    return ((tools.memory or {}).get('last_exchange') or {}).get('measured_programs')
+
+
 def previous_programs(tools):
     """Analyzed programs of the conversation's last result, or None when there is none."""
     rid = previous_result(tools)
     if not rid:
+        names = measured_programs(tools)
+        if names and set(names) <= set(tools.programs):
+            tools.used_previous = len(names)
+            return list(names)
         return None
     try:
         saved = tools.saved(rid)
         rows, _ = tools.evaluate(saved['recipe'])
-        if 'displayed_ids' in saved:
+        # A count has no visible members. Replay its full filtered recipe.
+        # An empty page, however, must never expand to the full collection.
+        page = saved.get('displayed_page')
+        count_only = saved.get('count_only') or (page is not None and page.get('limit') == 0)
+        if 'displayed_ids' in saved and not count_only:
             by_id = {row['_row_id']: row for row in rows}
             rows = [by_id[i] for i in saved['displayed_ids']]
     except (ToolError, OSError, ValueError, KeyError):
@@ -309,7 +321,8 @@ def ranking_programs(request, question, tools):
     Otherwise the model chooses."""
     named = programs_named(tools, ' '.join(t for t in (request.get('resolved_question'), question) if t))
     if len(named) >= 2:
-        if previous_result(tools) and BACK_REFERENCE.search(question or '') and not programs_named(tools, question):
+        if ((previous_result(tools) or measured_programs(tools)) and BACK_REFERENCE.search(question or '')
+                and not programs_named(tools, question)):
             previous = previous_programs(tools)
             if not previous or set(previous) != set(named):
                 return None
@@ -552,8 +565,12 @@ def measurement_answer(question, request, tools, reviewed, count_only):
     programs = programs_named(tools, request['resolved_question'])
     if BACK_REFERENCE.search(question or '') and not programs_named(tools, question):
         previous = previous_programs(tools)
-        if scope != 'named' or (previous_result(tools) and (not previous or set(programs) != set(previous))):
+        if scope != 'named':
             return None
+        if previous_result(tools) or measured_programs(tools):
+            if not previous or (programs and set(programs) != set(previous)):
+                return None
+            programs = previous
     if scope == 'whole_corpus' and not programs and not programs_named(tools, question):
         programs = list(tools.programs)
     elif scope != 'named' or not set(programs_named(tools, question)).issubset(programs):

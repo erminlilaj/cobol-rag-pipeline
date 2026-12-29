@@ -59,6 +59,9 @@ def reference_context(memory):
                 'result': {'result_id': rid if saved else None, 'recipe': recipe,
                            'total': saved.get('total'),
                            'displayed_page': deepcopy(saved.get('displayed_page'))}}
+    if not saved and exchange.get('measured_programs'):
+        verified['subject'] = prompt_view({'programs': exchange['measured_programs'], 'table': 'programs'})
+        verified['result']['total'] = len(exchange['measured_programs'])
     if not exchange and not saved:
         verified['status'] = 'empty'
     unresolved = memory.get('unresolved_turn')

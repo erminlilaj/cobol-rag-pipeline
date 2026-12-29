@@ -135,15 +135,22 @@ def check_answer(expected: Expectation, answer: str, programs: frozenset = froze
     if expected.absent is not None:
         name = expected.absent.upper()
         entity = rf'(?<![\w$#@-]){re.escape(name)}(?![\w$#@-])'
-        registry = r'(?:registry|corpus|index|catalogue|catalog|analyzed programs?)'
-        negative = (rf"{entity}\s+(?:(?:is|was)\s+)?(?:not (?:found|present|recorded|listed|indexed|in\b)|"
-                    rf"absent\b|missing from|does not exist)|"
-                    rf"{registry}\s+(?:does not (?:contain|include|list)|has no entry for)\s+(?:program )?{entity}|"
-                    rf"(?:cannot find|could not find|no entry for)\s+(?:program )?{entity}")
-        text = re.sub(r'[*\x60]', '', upper)
-        if (not re.search(negative, text, re.I) or len(re.findall(entity, text)) != 1
-                or (re.search(r'\b(?:in|from)\b', text, re.I) and not re.search(registry, text, re.I))):
-            failures.append(f'does not report {name} as not present')
+        registry = r'(?:the\s+)?(?:(?:analyzed|indexed|program|COBOL)\s+)*(?:registry|corpus|index|catalogue|catalog|programs?)'
+        text = re.sub(r'\[(?:Sources?\s+|E)[E\d,\s–-]+\]|[*\x60]', '', upper, flags=re.I).strip().rstrip('.').strip()
+        subject = rf'(?:program\s+)?{entity}'
+        location = rf'(?:\s+(?:in|from)\s+{registry})?'
+        negative = (rf"{subject}\s+(?:(?:is|was)\s+)?(?:not (?:found|present|recorded|listed|indexed)|"
+                    rf"absent|missing|does not (?:exist|appear)){location}|"
+                    rf"{subject}\s+(?:is|was)\s+not in\s+{registry}|"
+                    rf"no program (?:named |called )?{entity}\s+(?:was|is)\s+found{location}|"
+                    rf"{registry}\s+(?:does not (?:contain|include|list)|has no entry for)\s+{subject}|"
+                    rf"(?:cannot find|could not find|no entry for)\s+{subject}{location}")
+        if not re.fullmatch(negative, text, re.I):
+            if not re.search(entity, text, re.I) or re.search(
+                    rf"{subject}\s+(?:exists\b|is (?:present|listed|in)\b|was found\b)", text, re.I):
+                failures.append(f'does not report {name} as not present')
+            else:
+                failures.append(AMBIGUOUS)
     return failures
 
 

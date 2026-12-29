@@ -199,3 +199,27 @@ def test_target_filter_can_have_named_callers_outside_target(corpus):
                     target_filters=[dict(field='target',op='eq',value='PRGBETA')])
     assert not scope_errors(tools,answer,[dict(relation=relation)],request)
     assert scope_errors(tools,answer,[dict(relation=dict(relation,caller_scope=OTHER))],request)
+
+
+def test_copybook_list_preserves_singular_owner_for_measurement(corpus):
+    q = 'Which copybooks does PRGALPHA use?'
+    call = dict(tool='query', args=dict(programs=['PRGALPHA'], table='copybooks'))
+    result = investigate(q, AppConfig(), budget=PhaseBudget([dict(action='tools', calls=[call]), YES]),
+                         resolved_request=dict(resolved_question=q, scope='corpus', output='list',
+                                               collection_semantics='inventory'))
+    state = next_state(result)
+    assert previous_programs(EvidenceTools(AppConfig(),state.investigation_memory)) is None
+    reply = measure(state, 'How many lines does it have?', ['PRGALPHA'], 'value')
+    assert reply['status'] == 'complete' and '300 physical source lines' in reply['answer']
+
+
+def test_combined_operations_require_evidence_for_same_program(corpus):
+    tools = EvidenceTools(AppConfig())
+    q = 'Which program using both CICS and SQL has the most lines?'
+    tools.program_focus = resolve_focus(tools, q, {})
+    rows = [dict(_artifact='verified_measurement',values={'PRGALPHA':300}),
+            dict(program='PRGALPHA',operation='EXEC CICS'),dict(program='PRGBETA',operation='EXEC SQL')]
+    candidate = dict(mode='technical',status='complete')
+    assert scope_errors(tools,candidate,rows,{})
+    rows.append(dict(program='PRGALPHA',operation='EXEC SQL'))
+    assert not scope_errors(tools,candidate,rows,{})

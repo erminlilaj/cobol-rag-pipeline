@@ -88,12 +88,13 @@ class ProgramFocus:
     blocked: bool = False
     inherited: bool = False
     filtered: bool = False
+    required_operations: tuple = ()
 
     def hint(self):
         if self.blocked:
             return {'clarify': 'Program list unresolved. Ask which programs to use.'}
         if self.filtered:
-            return {'requires_filter_evidence': True}
+            return {'requires_filter_evidence': True, 'required_operations': list(self.required_operations)}
         if self.names:
             return prompt_view({'programs': list(self.names), 'inherited': self.inherited})
         return None
@@ -118,7 +119,10 @@ def resolve_focus(tools, question, request):
     if OTHER_ENTITY.search(question) and not re.search(r'\b(?:those|these|both) programs\b', question, re.I):
         return ProgramFocus()
     if FILTERED.search(question) and comparative and not explicit:
-        return ProgramFocus(filtered=True)
+        operations = ()
+        if re.search(r'\bboth\b', question, re.I):
+            operations = tuple(sorted(set(re.findall(r'\b(?:SQL|CICS)\b', question.upper()))))
+        return ProgramFocus(filtered=True, required_operations=operations)
     reference = bool(REFERENCE.search(question))
     addition = bool(explicit and ADDITION.search(question))
     operand = reference and re.search(r'\b(?:than|calls?|calling|invokes?)\s+', question, re.I)
@@ -182,6 +186,21 @@ def remember_programs(tools, candidate, question):
         handles = list(dict.fromkeys(r['result_id'] for r in cited if r.get('result_id')))
         if rid and rid not in handles:
             handles.append(rid)
+        # Non-program collections preserve an unambiguous owner for singular
+        # follow-ups. Their items must not become a list of programs.
+        if handles:
+            recipes = [tools.memory['collections'].get(h, {}).get('recipe', {}) for h in handles]
+            subjects = [query_subject(recipe) for recipe in recipes]
+            if all(s['table'] and s['table'] not in {'calls', 'metrics'} for s in subjects):
+                owners = {p for subject in subjects for p in subject['programs']}
+                explicit = set(programs_named(tools, question))
+                if len(owners) == 1 and (not explicit or explicit == owners):
+                    owner = next(iter(owners))
+                    result['singular_program'] = owner
+                    previous = previous_programs(tools)
+                    if previous and len(previous) > 1 and owner in previous:
+                        result['plural_programs'] = previous
+                return result
         names = []
         roles = set()
         for handle in handles:
@@ -240,6 +259,20 @@ def metric_inputs(row, tools):
         return set()
 
 
+def operation_coverage(rows):
+    coverage = {}
+    for row in rows:
+        table = query_subject(row.get('recipe') or {})['table']
+        for member in row.get('member_rows', [row]):
+            operations = coverage.setdefault(member.get('program'), set())
+            if table == 'cics' and member.get('command'):
+                operations.add('CICS')
+            verb = str(member.get('operation') or '').upper()
+            if verb in {'EXEC SQL', 'EXEC CICS'}:
+                operations.add(verb.split()[1])
+    return coverage
+
+
 def scope_errors(tools, candidate, cited_rows, request):
     """Common gate for deterministic, model-written and recovery answers."""
     focus = getattr(tools, 'program_focus', None)
@@ -247,6 +280,11 @@ def scope_errors(tools, candidate, cited_rows, request):
         return []
     if focus.blocked:
         return ['Unresolved program reference. Ask the user which programs to use.']
+    if focus.required_operations and candidate.get('status') == 'complete':
+        coverage = operation_coverage(cited_rows)
+        compared = {p for row in cited_rows for p in metric_inputs(row, tools) or ()}
+        if not compared or any(not set(focus.required_operations) <= coverage.get(p, set()) for p in compared):
+            return ['Verify all required operations for each compared program before ranking.']
     if focus.filtered and any(metric_inputs(row, tools) is not None for row in cited_rows):
         if not any(query_subject(row['recipe'])['table'] not in {'metrics', None} if row.get('recipe')
                    else row.get('_artifact') not in {'verified_measurement', 'metrics', 'program.comments.json'}

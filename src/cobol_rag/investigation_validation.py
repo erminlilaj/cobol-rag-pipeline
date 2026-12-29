@@ -5,6 +5,7 @@ import re
 from cobol_rag.investigation_delivery import (
     COMPARED_TABLE_WORDS, MAX_STRUCTURED_MEMBERS, compared_table, render_measurement, supports_record_count,
 )
+from cobol_rag.program_focus import scope_errors
 from cobol_rag.investigation_tools import digest, same_order
 
 
@@ -564,6 +565,7 @@ def answer_checks(question, candidate, tools, requirements, request=None):
     if request and request.get('scope') == 'corpus' and not ids and candidate.get('mode') != 'clarification':
         reasons.append('corpus_entity_answer_requires_evidence')
     cited_rows = [tools.evidence[i] for i in ids]
+    reasons.extend(scope_errors(tools, candidate, cited_rows, request))
     cited_rows += [member for row in list(cited_rows) for member in row.get('member_rows', [])]
     reasons.extend(misspecified_filter_errors(cited_rows, cleaned))
     count_only = bool((request and request.get('output') == 'count') or candidate.get('collection_output') == 'count')

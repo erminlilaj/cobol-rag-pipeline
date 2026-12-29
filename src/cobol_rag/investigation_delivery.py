@@ -2,6 +2,7 @@
 
 import re
 
+from cobol_rag.program_focus import focus_for, metric_inputs, previous_programs, programs_named
 from cobol_rag.investigation_protocol import TABLE_INFO
 from cobol_rag.investigation_tools import (METRIC_DEFINITIONS, ToolError, digest, field, normalize_order,
                                            same_order)
@@ -251,87 +252,26 @@ def ranking_selection(request, tools, named_programs, reviewed=()):
         tables, owners = collection_scope(recipe)
         if len(tables) != 1 or (named_programs and not named_programs <= owners):
             continue
+        focus = getattr(tools, 'program_focus', None)
+        if focus and focus.names and tables == {'metrics'} and metric_inputs(row, tools) != set(focus.names):
+            continue
         found[digest(recipe)] = (eid, row, next(iter(tables)), owners, executed)
     return next(iter(found.values())) if len(found) == 1 else None
-
-
-def programs_named(tools, text):
-    """Analyzed programs named in a text, in the order they appear."""
-    upper = str(text or '').upper()
-    tokens = {t.rstrip('.') for t in re.findall(r'[A-Z0-9_$.-]+', upper)}
-    tokens |= {t.split('.')[0] for t in tokens if '.' in t}       # PROGX.CBL names PROGX
-    named = [p for p in tools.programs if p in tokens]
-    return sorted(named, key=lambda p: upper.find(p))
 
 
 SOURCE_FILE = re.compile(r'\b[A-Z0-9$#@_-]+\.(?:CBL|COB|CPY|CBX|PCO|JCL)\b', re.I)
 
 
-# "Which of them has the fewest lines?" ranks the previous answer's programs (16 Dec:
-# it ranked the whole corpus). English and Italian back-references.
-BACK_REFERENCE = re.compile(r'\b(them|those|these|quell[ie]|quest[ie]|loro)\b', re.I)
-
-
-def previous_result(tools):
-    # A missing prior handle must not silently become the current turn's query.
-    return getattr(tools, 'previous_result_id', (tools.memory or {}).get('last_result_id'))
-
-
-def measured_programs(tools):
-    return ((tools.memory or {}).get('last_exchange') or {}).get('measured_programs')
-
-
-def previous_programs(tools):
-    """Analyzed programs of the conversation's last result, or None when there is none."""
-    rid = previous_result(tools)
-    if not rid:
-        names = measured_programs(tools)
-        if names and set(names) <= set(tools.programs):
-            tools.used_previous = len(names)
-            return list(names)
-        return None
-    try:
-        saved = tools.saved(rid)
-        rows, _ = tools.evaluate(saved['recipe'])
-        # A count has no visible members. Replay its full filtered recipe.
-        # An empty page, however, must never expand to the full collection.
-        page = saved.get('displayed_page')
-        count_only = saved.get('count_only') or (page is not None and page.get('limit') == 0)
-        if 'displayed_ids' in saved and not count_only:
-            by_id = {row['_row_id']: row for row in rows}
-            rows = [by_id[i] for i in saved['displayed_ids']]
-    except (ToolError, OSError, ValueError, KeyError):
-        return None
-    known = set(tools.programs)
-    found = []
-    for row in rows:
-        for value in (row.get('program'), row.get('name')):
-            name = str(value or '').upper()
-            if name in known and name not in found:
-                found.append(name)
-                break
-    if found:
-        tools.used_previous = len(found)   # shown to the user as what "them" meant
-    return found or None
-
-
 def ranking_programs(request, question, tools):
-    """Programs to rank: those the resolved request names (two or more), the previous
-    result's programs for a back-reference, or the whole corpus for an explicit top N.
-    Otherwise the model chooses."""
-    named = programs_named(tools, ' '.join(t for t in (request.get('resolved_question'), question) if t))
+    focus = focus_for(tools, question, request)
+    if focus.blocked:
+        return None
+    if focus.names:
+        return list(focus.names) if len(focus.names) >= 2 else None
+    named = programs_named(tools, request.get('resolved_question'))
     if len(named) >= 2:
-        if ((previous_result(tools) or measured_programs(tools)) and BACK_REFERENCE.search(question or '')
-                and not programs_named(tools, question)):
-            previous = previous_programs(tools)
-            if not previous or set(previous) != set(named):
-                return None
         return named
-    text = ' '.join(t for t in (request.get('resolved_question'), question) if t)
-    if not named and BACK_REFERENCE.search(str(question or '')):
-        return previous_programs(tools)   # None: no previous list, so never the corpus
-    # "Rank those 10" names a list, not the corpus: only a question that names no
-    # program or file is a corpus-wide top N.
+    text = str(request.get('resolved_question') or '') + ' ' + question
     if (not named and not SOURCE_FILE.search(text) and isinstance(request.get('limit'), int)
             and 0 < request['limit'] <= MAX_STRUCTURED_MEMBERS):
         return list(tools.programs)
@@ -461,8 +401,7 @@ def structured_answer(question, request, tools, named_programs, trace, reviewed)
         if programs and attempt not in reviewed:
             reviewed.add(attempt)
             if run_ranking(request, programs, tools, trace):
-                selection = ranking_selection(request, tools, set(programs) if len(programs) < len(tools.programs)
-                                              else named_programs, reviewed)
+                selection = ranking_selection(request, tools, set(programs), reviewed)
     if selection is not None:
         eid, row, table, owners, executed = selection
         key = ('ranking', row['result_id'])
@@ -563,14 +502,13 @@ def measurement_answer(question, request, tools, reviewed, count_only):
         return None
     scope = request.get('measurement_scope')
     programs = programs_named(tools, request['resolved_question'])
-    if BACK_REFERENCE.search(question or '') and not programs_named(tools, question):
-        previous = previous_programs(tools)
-        if scope != 'named':
+    focus = focus_for(tools, question, request)
+    if focus.blocked:
+        return None
+    if focus.names:
+        if scope != 'named' or (programs and set(programs) != set(focus.names)):
             return None
-        if previous_result(tools) or measured_programs(tools):
-            if not previous or (programs and set(programs) != set(previous)):
-                return None
-            programs = previous
+        programs = list(focus.names)
     if scope == 'whole_corpus' and not programs and not programs_named(tools, question):
         programs = list(tools.programs)
     elif scope != 'named' or not set(programs_named(tools, question)).issubset(programs):

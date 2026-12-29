@@ -2005,6 +2005,7 @@ class EvidenceTools:
         filters = recipe.get('args', {}).get('where', []) + filters
         exchange = deepcopy(self.memory.get('last_exchange'))
         if exchange:
+            exchange.pop('plural_programs', None)
             exchange.pop('measured_programs', None)  # summarized separately in focus
             exchange['answer'] = re.sub(r'\[(?:E\d+|Source \d+)(?:\s*[,\-]\s*(?:E\d+|Source \d+))*\]', '', exchange.get('answer', ''))
         return {'focus': reference_context(self.memory),

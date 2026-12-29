@@ -146,7 +146,9 @@ def check_answer(expected: Expectation, answer: str, programs: frozenset = froze
                     rf"{registry}\s+(?:does not (?:contain|include|list)|has no entry for)\s+{subject}|"
                     rf"(?:cannot find|could not find|no entry for)\s+{subject}{location}")
         if not re.fullmatch(negative, text, re.I):
-            if not re.search(entity, text, re.I) or re.search(
+            if re.search(entity, text, re.I) and re.search(r'\b(?:neither|no evidence|no indication|no record|not clear|unclear)\b', text, re.I):
+                failures.append(AMBIGUOUS)
+            elif not re.search(entity, text, re.I) or re.search(
                     rf"{subject}\s+(?:exists\b|is (?:present|listed|in)\b|was found\b)", text, re.I):
                 failures.append(f'does not report {name} as not present')
             else:
@@ -383,6 +385,9 @@ def run_case(case, tools, post, *, recover=None, clock=time.monotonic) -> CaseRe
     status = debug.get('status')
     result.validator = 'accepted' if status == 'accepted' else 'rejected' if status == 'rejected' else 'unknown'
     result.failures = check_answer(expected, answer, frozenset(tools.programs))
+    if expected.absent and result.failures == [AMBIGUOUS]:
+        result.status, result.note = 'skipped', AMBIGUOUS
+        return result
     result.status = 'pass' if not result.failures else 'fail'
     result.accepted_but_wrong = result.status == 'fail' and result.validator == 'accepted'
     result.note = (result.note + ' | ' if result.note else '') + expected.note

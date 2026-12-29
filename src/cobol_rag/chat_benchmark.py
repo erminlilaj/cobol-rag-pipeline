@@ -115,6 +115,7 @@ def replay(cases, tools, base, send=key.make_post, recover=key.make_recover):
                     blocked[group] = request
                 yield dict(**case, status='failed' if definitive else 'unresolved',
                            request_id=request, grade='check_failed', elapsed_ms=None,
+                           http_status=exc.code if isinstance(exc, HTTPError) else None,
                            failures=[f'HTTP {exc.code}' if isinstance(exc, HTTPError) else type(exc).__name__])
                 continue
         grade, failures = score(case, data, tools)
@@ -136,7 +137,7 @@ def summary(rows, status, duration):
                 median_seconds=round(statistics.median(times) / 1000, 2) if times else None)
 
 
-def resume_plan(cases, report, commit):
+def resume_plan(cases, report, commit, model=None):
     """Reuse only whole sessions from this build. A crash may truncate the last write."""
     original = {case['id']: case for case in cases}
     done = {}
@@ -156,7 +157,17 @@ def resume_plan(cases, report, commit):
             seen.add(row['id'])
             if row.get('running_commit') and row['running_commit'] != commit:
                 raise ValueError('Resume report uses a different running commit.')
-            if row.get('status') in {'complete', 'partial', 'failed'} and row.get('elapsed_ms') is not None:
+            if model and row.get('model') and row['model'] != model:
+                raise ValueError('Resume report uses a different model.')
+            # Completed HTTP failures are results, not interruptions. Only carry
+            # them forward with the build/model identity captured by this run.
+            terminal_error = (row.get('status') == 'failed' and row.get('http_status') in {400, 422, 500}
+                              and row.get('run_commit') == commit and row.get('run_model') == model)
+            if terminal_error:
+                done[row['id']] = row
+            elif row.get('status') in {'complete', 'partial', 'failed'} and row.get('elapsed_ms') is not None:
+                if model and not row.get('model'):
+                    raise ValueError('Missing model identity in the prior report.')
                 if not commit or row.get('running_commit') != commit:
                     raise ValueError('Cannot verify the build of a prior answer.')
                 done[row['id']] = row
@@ -203,7 +214,7 @@ def main():
         parser.error('Cannot identify the running commit.')
     rows = []
     if args.resume:
-        rows, cases = resume_plan(cases, args.resume, commit)
+        rows, cases = resume_plan(cases, args.resume, commit, health.get('llm'))
         if not cases:
             print('No interrupted conversations.')
             return 0
@@ -214,6 +225,10 @@ def main():
         for prior in rows:
             print(json.dumps(prior, ensure_ascii=False), file=output, flush=True)
         for row in replay(cases, tools, base):
+            if row.get('http_status'):
+                row.update(run_commit=commit, run_model=health.get('llm'))
+            if health.get('llm') and row.get('model', health['llm']) != health['llm']:
+                raise RuntimeError('Model changed during replay. Stopping before mixing results.')
             if row.get('running_commit', commit) != commit:
                 raise RuntimeError('Running commit changed during replay. Stopping before mixing builds.')
             print(json.dumps(row, ensure_ascii=False), file=output, flush=True)

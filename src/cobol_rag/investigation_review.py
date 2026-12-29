@@ -99,6 +99,9 @@ def review_answer(budget, instructions, payload, trace):
                                      'reason': {'type': 'string', 'minLength': 1,
                                                 'description': 'Why, in at most 15 words; cite line or evidence ID.'}},
                       'additionalProperties': False}}
+        if paths:
+            properties['source_claim_checks']['items']['properties']['condition_id'] = {
+                'enum': sorted({path['condition_id'] for path in paths})}
         required.append('source_claim_checks')
     request_metadata = payload.get('resolved_request') or {}
     if (request_metadata.get('output') == 'list' and not request_metadata.get('collection_semantics')
@@ -177,8 +180,8 @@ def review_answer(budget, instructions, payload, trace):
                          'with claim and reason of at most 15 words each.')
     instructions += '\nReturn every required response_schema field. The schema describes your REVIEW, not an answer or tool decision. On rejection identify repair=answer (facts already available), evidence (missing/wrong evidence), or request (wrong resolved intent). For request repair provide corrected_request preserving the original user meaning. Independently map the original request onto caller -> target: outgoing requires callers, incoming requires targets. The optional target field is for outgoing restrictions only; omit it for incoming.'
     if paths:
-        instructions += ('\nFor each assignment_paths condition_id, include its ID in a condition_scope '
-                         'reason. Check whether the candidate preserves that bypass, the affected writes '
+        instructions += ('\nFor each assignment_paths condition_id, return a condition_scope check '
+                         'with the matching condition_id field. Check whether the candidate preserves that bypass, the affected writes '
                          'and any later overwrite. Reject unqualified claims that the skipped writes always '
                          'apply. Source order alone cannot establish that the later write executes.')
     if payload.get('cited_source_context', {}).get('rows'):
@@ -217,6 +220,7 @@ def review_answer(budget, instructions, payload, trace):
     for attempt in range(2):
         review_started = time.monotonic()
         missing = []
+        unchecked = []
         try:
             scoped_instructions = instructions
             if payload.get('paragraph_flow'):
@@ -312,26 +316,20 @@ def review_answer(budget, instructions, payload, trace):
                     trace.append({'reviewer_extra_checks_dropped': sorted({str(c.get('check')) for c in extra}),
                                   'unsupported_kept_as_issues': len(unsupported)})
             errors = [e.message for e in (rejection_validator if rejection else validator).iter_errors(review)]
-            if not errors and review['passed'] and paths:
-                checked = {eid for check in review.get('source_claim_checks', [])
-                           if check['check'] == 'condition_scope'
-                           for eid in re.findall(r'\bE\d+\b', check['reason'])}
-                unchecked = [path for path in paths if path['condition_id'] not in checked]
-                if unchecked:
-                    review = {**review, 'passed': False, 'repair': 'answer',
-                              'issues': [*review['issues'], *[
-                                  f"Verify bypass {path['condition_id']} ({path['condition']}) "
-                                  f"before applying assignment {path['assignment_id']}."
-                                  for path in unchecked]]}
-            if not errors and semantic_checks and review['passed']:
-                covered = {check['check'] for check in review.get('source_claim_checks', [])}
-                missing = [check for check in semantic_checks if check not in covered]
-                if missing:
-                    errors.append('Missing reviewer source checks: ' + ', '.join(missing) + '.')
             if not errors and any(not check['supported'] for check in review.get('source_claim_checks', [])):
                 review = {**review, 'passed': False, 'repair': 'answer',
                           'issues': [*review['issues'], *[check['reason'] for check in review['source_claim_checks']
                                                         if not check['supported']]]}
+            if not errors and semantic_checks and review['passed']:
+                checks = review['source_claim_checks']
+                covered = {check['check'] for check in checks}
+                checked = {check.get('condition_id') for check in checks if check['check'] == 'condition_scope'}
+                unchecked = [path for path in paths if path['condition_id'] not in checked]
+                missing = [check for check in semantic_checks if check not in covered]
+                if unchecked and 'condition_scope' not in missing:
+                    missing.append('condition_scope')
+                if missing:
+                    errors.append('Missing reviewer source checks: ' + ', '.join(missing) + '.')
         except (ValueError, TypeError) as exc:
             review, errors = None, [str(exc)]
         trace.append({'review_response': review, 'review_protocol_errors': errors,
@@ -366,10 +364,13 @@ def review_answer(budget, instructions, payload, trace):
             supplement_payload = {key: payload[key] for key in ('original_question', 'question', 'candidate',
                 'evidence', 'source_context', 'paragraph_flow') if key in payload}
             supplement_payload['missing_analysis_checks'] = missing
+            if unchecked:
+                supplement_payload['assignment_paths'] = unchecked
             supplement_started = time.monotonic()
             try:
                 supplement = budget.call(
                     'Review ONLY the listed missing analysis checks for the unchanged candidate. '
+                    'For each supplied bypass return a condition_scope check with its condition_id. '
                     'Return source_claim_checks covering each missing category. Compare the exact claims '
                     'against the evidence; report supported=false when a claim is contradicted or unverified. '
                     'If the candidate makes no claim in a category, identify the explicit gap or absence '
@@ -380,6 +381,11 @@ def review_answer(budget, instructions, payload, trace):
                 supplement, supplemental_errors = None, [str(exc)]
             if not supplemental_errors and not set(missing) <= {c['check'] for c in supplement['source_claim_checks']}:
                 supplemental_errors.append('Missing reviewer source checks: ' + ', '.join(missing) + '.')
+            if not supplemental_errors and unchecked:
+                ids = {c.get('condition_id') for c in supplement['source_claim_checks']
+                       if c['check'] == 'condition_scope'}
+                if any(path['condition_id'] not in ids for path in unchecked):
+                    supplemental_errors.append('Missing bypass condition IDs.')
             trace.append({'review_response': supplement, 'review_protocol_errors': supplemental_errors,
                           'review_scope': missing, 'duration_ms': round((time.monotonic() - supplement_started) * 1000, 2)})
             if supplemental_errors:

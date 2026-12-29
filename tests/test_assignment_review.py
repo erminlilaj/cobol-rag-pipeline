@@ -40,13 +40,25 @@ def test_unrelated_or_incomplete_rows_cannot_establish_a_bypass(eid, change):
     assert not assignment_paths(tools, ['E3'])
 
 
-@pytest.mark.parametrize('reason,passed', [('Only the assignment E3 was checked.', False),
-                                           ('E1 skips this MOVE via E2.', True)])
-def test_approval_must_check_the_specific_guard(reason, passed):
+@pytest.mark.parametrize('supported', [True, False])
+def test_review_supplements_only_the_missing_guard(supported):
     payload = dict(evidence_contracts=[], assignment_paths=assignment_paths(sample(), ['E3']))
-    check = dict(check='condition_scope', supported=True, claim='Conditional assignment', reason=reason)
-    budget = FakeBudget([dict(passed=True, issues=[], source_claim_checks=[check])])
-    assert review_answer(budget, 'Review', payload, [])['passed'] is passed
+    check = dict(check='condition_scope', supported=True, claim='Conditional assignment', reason='Assignment E3.')
+    extra = dict(check, condition_id='E1', supported=supported, reason='Checked bypass.')
+    budget = FakeBudget([dict(passed=True, issues=[], source_claim_checks=[check]),
+                         dict(source_claim_checks=[extra])])
+    result = review_answer(budget, 'Review', payload, [])
+    assert budget.calls == 2 and result['passed'] is supported
+    assert supported or result['repair'] == 'answer'
+
+
+def test_repeated_missing_guard_is_a_protocol_failure():
+    payload = dict(evidence_contracts=[], assignment_paths=assignment_paths(sample(), ['E3']))
+    check = dict(check='condition_scope', supported=True, claim='Conditional assignment', reason='E1 mentioned.')
+    budget = FakeBudget([dict(passed=True, issues=[], source_claim_checks=[check]),
+                         dict(source_claim_checks=[check])])
+    with pytest.raises(ReviewProtocolError, match='Missing bypass'):
+        review_answer(budget, 'Review', payload, [])
 
 
 def test_rejection_can_be_repaired_without_collection_metadata_but_approval_cannot():

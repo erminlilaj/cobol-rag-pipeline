@@ -846,7 +846,9 @@ class EvidenceTools:
                         + (f' Write order_by as the field name, with a leading - for descending (for example {example}).'
                            if use == 'sorting' else ''))
 
-    def evaluate(self, recipe, depth=0):
+    def evaluate(self, recipe, depth=0, unresolved=None):
+        if unresolved is None:
+            unresolved = set()
         if depth > 6:
             raise ToolError('Result reference nesting exceeded; issue a fresh query.')
         tool, args = recipe['tool'], recipe['args']
@@ -958,18 +960,28 @@ class EvidenceTools:
             else:
                 rows = [r for p in dict.fromkeys(programs) for r in self.rows(p, args['table'])]
         elif tool == 'select':
-            rows, _ = self.evaluate(args['parent'], depth + 1)
+            rows, _ = self.evaluate(args['parent'], depth + 1, unresolved)
             if args['basis'] == 'displayed':
                 by_id = {r['_row_id']: r for r in rows}
                 rows = [by_id[i] for i in args['displayed_ids'] if i in by_id]
         elif tool == 'compare':
-            left, _ = self.evaluate(args['left'], depth + 1)
-            right, _ = self.evaluate(args['right'], depth + 1)
+            left, _ = self.evaluate(args['left'], depth + 1, unresolved)
+            right, _ = self.evaluate(args['right'], depth + 1, unresolved)
             key = self.resolve_field(left + right, args.get('field', 'name'), 'comparing', every=True)
             if key != args.get('field', 'name'):
                 args['field'] = key
             if any(field(r, key) is None for r in left + right):
                 raise ToolError('Comparison field unavailable.')
+            if key in {'name', 'target'}:
+                # A variable is local to its caller. Identical spellings do not
+                # establish a shared destination, even across nested comparisons.
+                def resolved(group):
+                    for row in group:
+                        if row.get('target_kind') == 'unresolved_variable':
+                            unresolved.add(digest(row))
+                        else:
+                            yield row
+                left, right = list(resolved(left)), list(resolved(right))
             a = {str(field(r, key)).upper() for r in left}
             b = {str(field(r, key)).upper() for r in right}
             op = args.get('operation')
@@ -979,7 +991,7 @@ class EvidenceTools:
             # Index the provenance once. A large intersection previously rescanned
             # every source row for every distinct member of the answer.
             grouped_members = {value: [] for value in values}
-            provenance_fields = ('name', 'program', 'caller', 'target', 'call_type', 'paragraph',
+            provenance_fields = ('name', 'program', 'caller', 'target', 'target_kind', 'call_type', 'paragraph',
                                  'source_file', 'line', 'line_start', '_artifact', '_row_id')
             for group in (left, right):
                 for row in group:
@@ -1076,7 +1088,7 @@ class EvidenceTools:
             if rows and any(field(r, order) is None for r in rows):
                 raise ToolError(f'Ordering field {order} unavailable: some rows have no value.')
             rows.sort(key=lambda r: (field(r, order), r.get('program', ''), r['_row_id']), reverse=descending)
-        return rows, digest(rows)
+        return rows, digest((rows, sorted(unresolved))) if unresolved else digest(rows)
 
     def register(self, row):
         key = digest(row)
@@ -1589,9 +1601,12 @@ class EvidenceTools:
         if tool == 'shared_elsewhere':
             saved = self.saved(args.get('result_id'))
             parent = saved['recipe']
-            table = parent['args'].get('table')
-            owners = parent['args'].get('programs', [])
-            if parent['tool'] != 'query' or table not in {'copybooks', 'calls'} or len(owners) != 1:
+            origin = parent
+            while origin['tool'] == 'select':
+                origin = origin['args']['parent']
+            table = origin['args'].get('table')
+            owners = origin['args'].get('programs', [])
+            if origin['tool'] != 'query' or table not in {'copybooks', 'calls'} or len(owners) != 1:
                 raise ToolError('Use a saved copybook or outgoing calls query for one program.')
             if args.get('basis') not in {'displayed', 'collection'}:
                 raise ToolError('Choose displayed or collection.')
@@ -1654,7 +1669,13 @@ class EvidenceTools:
                         and args['offset'] == page.get('next_offset')
                         and not args.get('where') and not args.get('order_by')):
                     args['basis'] = 'collection'
-                args['parent'] = saved['recipe']
+                parent = saved['recipe']
+                # Repeated page turns do not change the underlying set. Keep
+                # filters and displayed-only selections, collapse identity steps.
+                while (parent['tool'] == 'select' and parent['args']['basis'] == 'collection'
+                       and not parent['args'].get('where') and not parent['args'].get('order_by')):
+                    parent = parent['args']['parent']
+                args['parent'] = parent
                 args['displayed_ids'] = saved['displayed_ids']
             if shared:
                 tool = 'compare'
@@ -1669,7 +1690,8 @@ class EvidenceTools:
                 raise ToolError('offset must be nonnegative; limit is 0..100 (0 returns count only).')
             recipe = {'tool': tool, 'args': args}
             self.field_corrections = {}
-            rows, fingerprint = self.evaluate(recipe)
+            unresolved = set()
+            rows, fingerprint = self.evaluate(recipe, unresolved=unresolved)
             if shared and self.__dict__.get('corpus_gaps', {}).get(table):
                 raise ToolError('Missing analysis for one or more programs. Shared membership is incomplete.')
             corrections = dict(self.field_corrections)
@@ -1717,6 +1739,11 @@ class EvidenceTools:
                 'edges': 'Static graph edges. Use source_operation/evidence for COBOL verbs; graph CALL can mean PERFORM. No runtime feasibility proof.',
                 'calls': 'Recorded caller-to-target relationships within this query scope. If total_matches=0, there are no matching call parameters to report in this scope.',
             }.get(table, 'Only the recorded facts and applied predicates in this collection are established.')
+            if unresolved:
+                summary['unresolved_sites'] = len(unresolved)
+                summary['evidence_scope'] = (
+                    f'Only identified targets compared. {len(unresolved)} unresolved call sites excluded. '
+                    'Shared or exclusive membership may change if these calls are resolved.')
             if tool == 'query' and table and table.startswith('jcl_'):
                 summary['source_artifacts'] = ['jcl.file_io.json']
                 summary['programs'] = sorted({program.upper() for program in args.get('programs') or []})

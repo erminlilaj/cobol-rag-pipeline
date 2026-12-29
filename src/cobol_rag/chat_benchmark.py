@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import statistics
 import uuid
+from urllib.error import HTTPError
 
 from cobol_rag import answer_key as key
 from cobol_rag.export_summary import ANSWER, RAW, SECTION
@@ -78,6 +79,8 @@ def score(case, payload, tools):
         if not (expected.include or expected.include_text or expected.absent or expected.count is not None):
             return 'manual', ['Empty expectation requires review of corpus coverage']
         failures = key.check_answer(expected, payload.get('answer', ''), frozenset(tools.programs))
+        if failures == [key.AMBIGUOUS] and status == 'complete' and debug.get('status') == 'accepted' and payload.get('sources'):
+            return 'manual', failures
         if not payload.get('sources'):
             failures.append('No supporting source')
         if status != 'complete' or debug.get('status') != 'accepted':
@@ -89,8 +92,13 @@ def score(case, payload, tools):
 def replay(cases, tools, base, send=key.make_post, recover=key.make_recover):
     run = uuid.uuid4().hex
     sessions = {}
+    blocked = {}
     for case in cases:
         group = case['session']
+        if group in blocked:
+            yield dict(**case, status='skipped', grade='manual', elapsed_ms=None,
+                       failures=[f"Unresolved prior request {blocked[group]} in this conversation"])
+            continue
         if group not in sessions:
             session = f'bench-{run}-{group}'
             sessions[group] = send(base, session), recover(base, session)
@@ -98,10 +106,17 @@ def replay(cases, tools, base, send=key.make_post, recover=key.make_recover):
         request = f"bench-{uuid.uuid4().hex}"
         try:
             data = post(case['question'], request)
-        except OSError:
+        except OSError as exc:
+            # Never resubmit a turn. A lost response can already have updated memory.
             data = lookup(request)
             if not data:
-                raise RuntimeError(f"Unresolved request {request} for {case['id']}. Stopping to preserve order.")
+                definitive = isinstance(exc, HTTPError) and exc.code in {400, 422, 500}
+                if not definitive:
+                    blocked[group] = request
+                yield dict(**case, status='failed' if definitive else 'unresolved',
+                           request_id=request, grade='check_failed', elapsed_ms=None,
+                           failures=[f'HTTP {exc.code}' if isinstance(exc, HTTPError) else type(exc).__name__])
+                continue
         grade, failures = score(case, data, tools)
         runtime = data['runtime']
         if not runtime.get('memory_enabled'):
@@ -115,9 +130,25 @@ def replay(cases, tools, base, send=key.make_post, recover=key.make_recover):
 
 
 def summary(rows, status, duration):
+    times = [row[duration] for row in rows if row[duration] is not None]
     return dict(turns=len(rows), sessions=len({row['session'] for row in rows}),
                 outcomes=dict(Counter(row[status] for row in rows)),
-                median_seconds=round(statistics.median(row[duration] for row in rows) / 1000, 2))
+                median_seconds=round(statistics.median(times) / 1000, 2) if times else None)
+
+
+def pending_sessions(cases, report):
+    """Restart affected sessions from turn one so the memory context is reproducible."""
+    done = set()
+    original = {case['id']: case for case in cases}
+    for line in report.read_text(encoding='utf-8').splitlines():
+        row = json.loads(line)
+        case = original.get(row['id'])
+        if not case or any(row.get(k) != case[k] for k in ('question', 'session', 'turn')):
+            raise ValueError('Resume report does not match the benchmark.')
+        if row.get('status') not in {'unresolved', 'skipped'} and row.get('elapsed_ms') is not None:
+            done.add(row['id'])
+    pending = {case['session'] for case in cases if case['id'] not in done}
+    return [case for case in cases if case['session'] in pending]
 
 
 def main():
@@ -128,7 +159,10 @@ def main():
     parser.add_argument('--url', default='http://localhost:8000')
     parser.add_argument('--config', type=Path, default=Path('config/default.yaml'))
     parser.add_argument('--report', type=Path)
+    parser.add_argument('--resume', type=Path, help='Replay incomplete or interrupted sessions into a new report')
     args = parser.parse_args()
+    if args.resume and not args.live:
+        parser.error('--resume requires --live')
     if args.prepare:
         if args.live:
             parser.error('Prepare cases separately from live execution.')
@@ -144,6 +178,11 @@ def main():
         return 0
     if not args.report:
         parser.error('Provide a new --report JSONL path for live results.')
+    if args.resume:
+        cases = pending_sessions(cases, args.resume)
+        if not cases:
+            print('No interrupted conversations.')
+            return 0
     from cobol_rag.config import load_config
     from cobol_rag.investigation_tools import EvidenceTools
     base = args.url.rstrip('/')

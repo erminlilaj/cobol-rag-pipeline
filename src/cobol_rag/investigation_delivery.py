@@ -50,6 +50,9 @@ def exact_collections(request, tools, named_programs):
         if row.get('relation') and not (semantics == 'set_comparison' and row['recipe']['tool'] == 'compare'
                                         and row['recipe']['args'].get('field') == 'name'):
             continue
+        if row.get('unresolved_sites'):
+            # A partial comparison needs a qualified answer and full review.
+            continue
         rid = row['result_id']
         if rid not in tools.memory['collections']:
             continue
@@ -269,13 +272,22 @@ SOURCE_FILE = re.compile(r'\b[A-Z0-9$#@_-]+\.(?:CBL|COB|CPY|CBX|PCO|JCL)\b', re.
 BACK_REFERENCE = re.compile(r'\b(them|those|these|quell[ie]|quest[ie]|loro)\b', re.I)
 
 
+def previous_result(tools):
+    # A missing prior handle must not silently become the current turn's query.
+    return getattr(tools, 'previous_result_id', (tools.memory or {}).get('last_result_id'))
+
+
 def previous_programs(tools):
     """Analyzed programs of the conversation's last result, or None when there is none."""
-    rid = getattr(tools, 'previous_result_id', None) or (tools.memory or {}).get('last_result_id')
+    rid = previous_result(tools)
     if not rid:
         return None
     try:
-        rows, _ = tools.evaluate(tools.saved(rid)['recipe'])
+        saved = tools.saved(rid)
+        rows, _ = tools.evaluate(saved['recipe'])
+        if 'displayed_ids' in saved:
+            by_id = {row['_row_id']: row for row in rows}
+            rows = [by_id[i] for i in saved['displayed_ids']]
     except (ToolError, OSError, ValueError, KeyError):
         return None
     known = set(tools.programs)
@@ -297,6 +309,10 @@ def ranking_programs(request, question, tools):
     Otherwise the model chooses."""
     named = programs_named(tools, ' '.join(t for t in (request.get('resolved_question'), question) if t))
     if len(named) >= 2:
+        if previous_result(tools) and BACK_REFERENCE.search(question or '') and not programs_named(tools, question):
+            previous = previous_programs(tools)
+            if not previous or set(previous) != set(named):
+                return None
         return named
     text = ' '.join(t for t in (request.get('resolved_question'), question) if t)
     if not named and BACK_REFERENCE.search(str(question or '')):
@@ -403,7 +419,7 @@ def comparison_sections(plan, tools, trace):
                                        ('difference', left, right, f'Only in {left}'),
                                        ('difference', right, left, f'Only in {right}')):
             found = _existing_compare(tools, table, operation, a, b) or _run_compare(tools, table, operation, a, b, trace)
-            if found is None:
+            if found is None or found[1].get('unresolved_sites'):
                 return None
             parts.append((label, *found))
         sections.append((table, parts))
@@ -534,11 +550,17 @@ def measurement_answer(question, request, tools, reviewed, count_only):
         return None
     scope = request.get('measurement_scope')
     programs = programs_named(tools, request['resolved_question'])
+    if BACK_REFERENCE.search(question or '') and not programs_named(tools, question):
+        previous = previous_programs(tools)
+        if scope != 'named' or (previous_result(tools) and (not previous or set(programs) != set(previous))):
+            return None
     if scope == 'whole_corpus' and not programs and not programs_named(tools, question):
         programs = list(tools.programs)
     elif scope != 'named' or not set(programs_named(tools, question)).issubset(programs):
         return None
     if not programs or (operation == 'value' and len(programs) != 1):
+        return None
+    if operation in {'maximum', 'minimum'} and len(programs) < 2:
         return None
     key = ('measurement', measure, operation, tuple(programs))
     if key in reviewed:

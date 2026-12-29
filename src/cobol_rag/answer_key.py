@@ -48,6 +48,37 @@ class Expectation:
     note: str = ''
     unit: str | None = None
     comparison_group: frozenset = frozenset()
+    exact_set: bool = False
+
+
+AMBIGUOUS = 'Manual review required for ambiguous membership or attribution'
+
+
+def listed_names(answer):
+    """Extract membership only from explicit lists. Other prose needs manual review."""
+    clean = re.sub(r'\[(?:Sources?\s+|E)[E\d,\s–-]+\]|[*\x60]', '', answer)
+    lines = [line.strip() for line in clean.splitlines() if line.strip()]
+    bullet = r"^(?:[-•]|\d+[.)])\s+"
+    label = ''
+    if any(re.match(bullet, line) for line in lines):
+        if not re.match(bullet, lines[0]):
+            label = lines.pop(0)
+        if not all(re.match(bullet, line) for line in lines):
+            return None
+        parts = [re.sub(bullet, "", line).split(" · ", 1)[0].strip() for line in lines]
+    elif len(lines) == 1:
+        label, _, body = lines[0].partition(":")
+        if not body:
+            body, label = label, ''
+        parts = re.split(r"\s*(?:,\s*(?:and\s+)?|;|\s+and\s+)\s*", body.strip().rstrip("."), flags=re.I)
+    else:
+        return None
+    if re.search(r"\b(?:not|except|excluded|unresolved|no|non)\b", label, re.I):
+        return None
+    if not all(re.fullmatch(r"[\w$#@-]+", part) for part in parts):
+        return None
+    return {part.upper() for part in parts}
+
 
 
 def tokens(text: str) -> list[str]:
@@ -59,6 +90,13 @@ def check_answer(expected: Expectation, answer: str, programs: frozenset = froze
     found, upper = tokens(answer), answer.upper()
     present = set(found)
     failures = []
+    if expected.exact_set:
+        members = listed_names(answer)
+        if members is None:
+            return [AMBIGUOUS]
+        present = members
+        if extra := sorted(members - expected.include):
+            failures.append(f'Unexpected set members: {extra[:12]}')
     missing = sorted(name for name in expected.include if name not in present)
     if expected.minimum is not None:
         if len(expected.include) - len(missing) < expected.minimum:
@@ -86,16 +124,25 @@ def check_answer(expected: Expectation, answer: str, programs: frozenset = froze
         pattern = rf'(?<![\w.]){expected.count}\s+{re.escape(expected.unit)}\b'
         if not re.search(pattern, text, re.I):
             failures.append(f'expected {expected.count} {expected.unit} together')
-        elif expected.comparison_group:
-            statements = re.split(r'[.!?;\n]+', text)
-            if not any(re.search(pattern, line, re.I)
-                       and set(tokens(line)) & expected.comparison_group == expected.include
-                       for line in statements):
-                failures.append('Expected extreme and tied programs must be linked to the measured value')
+        elif expected.include:
+            group = programs | expected.comparison_group | expected.include
+            matching = [line for line in re.split(r'[.!?;\n]+', text) if re.search(pattern, line, re.I)]
+            if not any(set(tokens(line)) & group == expected.include
+                       and len(re.findall(r'\d+\s+' + re.escape(expected.unit) + r'\b', line, re.I)) == 1
+                       and not re.search(r"\b(?:no|not|never|incorrect)\b", line, re.I)
+                       for line in matching):
+                failures.append('Expected programs must be linked to the measured value')
     if expected.absent is not None:
         name = expected.absent.upper()
-        negated = bool(NEGATION & present) or "N'T" in upper
-        if name not in upper or not negated:
+        entity = rf'(?<![\w$#@-]){re.escape(name)}(?![\w$#@-])'
+        registry = r'(?:registry|corpus|index|catalogue|catalog|analyzed programs?)'
+        negative = (rf"{entity}\s+(?:(?:is|was)\s+)?(?:not (?:found|present|recorded|listed|indexed|in\b)|"
+                    rf"absent\b|missing from|does not exist)|"
+                    rf"{registry}\s+(?:does not (?:contain|include|list)|has no entry for)\s+(?:program )?{entity}|"
+                    rf"(?:cannot find|could not find|no entry for)\s+(?:program )?{entity}")
+        text = re.sub(r'[*\x60]', '', upper)
+        if (not re.search(negative, text, re.I) or len(re.findall(entity, text)) != 1
+                or (re.search(r'\b(?:in|from)\b', text, re.I) and not re.search(registry, text, re.I))):
             failures.append(f'does not report {name} as not present')
     return failures
 
@@ -120,17 +167,17 @@ def _copybooks(tools, program: str) -> list[str]:
 
 def call_targets(tools, programs):
     [program] = programs
-    return Expectation(include=frozenset(_targets(tools, program)), note=f'{program} calls')
+    return Expectation(exact_set=True, include=frozenset(_targets(tools, program)), note=f'{program} calls')
 
 
 def shared_call_targets(tools, programs):
     first, second = programs
-    return Expectation(include=frozenset(_targets(tools, first) & _targets(tools, second)), note='shared call targets')
+    return Expectation(exact_set=True, include=frozenset(_targets(tools, first) & _targets(tools, second)), note='shared call targets')
 
 
 def exclusive_call_targets(tools, programs):
     first, second = programs
-    return Expectation(include=frozenset(_targets(tools, first) - _targets(tools, second)),
+    return Expectation(exact_set=True, include=frozenset(_targets(tools, first) - _targets(tools, second)),
                        note=f'called by {first} and not by {second}')
 
 
@@ -150,7 +197,7 @@ def callers_of(tools, target, limit=None):
 
 def shared_copybooks(tools, programs):
     first, second = programs
-    return Expectation(include=frozenset(set(_copybooks(tools, first)) & set(_copybooks(tools, second))),
+    return Expectation(exact_set=True, include=frozenset(set(_copybooks(tools, first)) & set(_copybooks(tools, second))),
                        note='shared copybooks')
 
 
@@ -214,6 +261,8 @@ def program_measurement(tools, programs, measure, operation='value'):
              'CALL': 'COBOL CALL', 'CICSLINK': 'CICS LINK', 'CICSXCTL': 'CICS XCTL'}
     if measure not in units or not programs or operation not in {'value', 'maximum', 'minimum', 'sum'}:
         raise ValueError('Specify a supported measurement and aggregation.')
+    if operation in {'maximum', 'minimum'} and len(set(programs)) < 2:
+        raise ValueError('Comparisons need at least two distinct programs.')
     if operation == 'value' and len(programs) != 1:
         raise ValueError('A single value requires one program.')
     values = {}
@@ -253,7 +302,7 @@ def copybook_set(tools, program, operation='all', other=None):
         raise ValueError('Specify all, shared_elsewhere or exclusive with a second program.')
     if not names:
         raise SkipCase('Review the empty set and its coverage manually.')
-    return Expectation(include=frozenset(names), note=f'{operation} copybooks of {program}')
+    return Expectation(exact_set=True, include=frozenset(names), note=f'{operation} copybooks of {program}')
 
 
 ORACLES: dict[str, Callable[..., Expectation]] = {

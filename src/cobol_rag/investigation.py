@@ -1909,7 +1909,6 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
                 'mode': 'clarification', 'status': 'failed', 'errors': errors or ['budget_exhausted'],
                 'evidence_ids': [], 'tools': tools, 'trace': trace, 'model_calls': budget.calls, 'tool_calls': tool_calls,
                 'requirements': requirements}
-    focus_memory = remember_programs(tools, candidate, question) if candidate.get('mode') == 'technical' else {}
     rid = candidate.get('result_id')
     if rid:
         tools.memory['last_result_id'] = rid
@@ -1922,6 +1921,7 @@ def investigate(question, config, state=None, target_program=None, budget=None, 
         # A successful new topic without a collection must not keep a stale focus.
         tools.memory['last_result_id'] = None
     if candidate.get('mode') == 'technical':
+        focus_memory = remember_programs(tools, candidate, question)
         tools.memory.pop('unresolved_turn', None)
         tools.memory['last_exchange'] = {'question': question, 'answer': candidate['answer'],
                                         'status': candidate['status'],

@@ -59,6 +59,8 @@ def reference_context(memory):
                 'result': {'result_id': rid if saved else None, 'recipe': recipe,
                            'total': saved.get('total'),
                            'displayed_page': deepcopy(saved.get('displayed_page'))}}
+    if exchange.get('singular_program'):
+        verified['singular_focus'] = exchange['singular_program']
     if exchange.get('plural_programs'):
         verified['plural_focus'] = prompt_view({'programs': exchange['plural_programs']})
     if not saved and exchange.get('measured_programs'):

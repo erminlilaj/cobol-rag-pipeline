@@ -236,6 +236,8 @@ def ranking_selection(request, tools, named_programs, reviewed=()):
     blocks a later, correct result."""
     if not ranking_requested(request):
         return None
+    if getattr(getattr(tools, 'program_focus', None), 'filtered', False):
+        return None
     requested = normalize_order(request.get('order_by'))
     found = {}
     for eid, row in _collections(tools):
@@ -264,7 +266,7 @@ SOURCE_FILE = re.compile(r'\b[A-Z0-9$#@_-]+\.(?:CBL|COB|CPY|CBX|PCO|JCL)\b', re.
 
 def ranking_programs(request, question, tools):
     focus = focus_for(tools, question, request)
-    if focus.blocked:
+    if focus.blocked or focus.filtered:
         return None
     if focus.names:
         return list(focus.names) if len(focus.names) >= 2 else None
@@ -503,7 +505,7 @@ def measurement_answer(question, request, tools, reviewed, count_only):
     scope = request.get('measurement_scope')
     programs = programs_named(tools, request['resolved_question'])
     focus = focus_for(tools, question, request)
-    if focus.blocked:
+    if focus.blocked or focus.filtered:
         return None
     if focus.names:
         if scope != 'named' or (programs and set(programs) != set(focus.names)):

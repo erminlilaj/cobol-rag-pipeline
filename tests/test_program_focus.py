@@ -116,3 +116,86 @@ def test_resume_preserves_known_http_errors_but_never_unknown_outcomes(tmp_path)
     assert resume_plan([case],report,'abc','test') == ([error],[])
     report.write_text(json.dumps(dict(error,status='unresolved')))
     assert resume_plan([case],report,'abc','test') == ([],[case])
+
+
+def test_count_snapshots_all_rows_even_if_evidence_preview_is_short(corpus):
+    q = 'How many programs have more than 100 lines?'
+    call = dict(tool='query', args=dict(programs=list(SIZES), table='metrics', limit=2, order_by='program',
+                where=[dict(field='physical_source_lines', op='gt', value=100)]))
+    result = investigate(q, AppConfig(), budget=PhaseBudget([dict(action='tools', calls=[call]), YES]),
+                         resolved_request=dict(resolved_question=q, scope='corpus', output='count'))
+    state = next_state(result)
+    assert previous_programs(EvidenceTools(AppConfig(), state.investigation_memory)) == [
+        'PRGALPHA', 'PRGBETA', 'PRGDELTA']
+
+
+def test_singular_pronoun_after_description_winner_and_detour(corpus):
+    from cobol_rag.program_focus import remember_programs
+    tools = EvidenceTools(AppConfig())
+    exchange = remember_programs(tools, dict(status='complete'), 'What does PRGALPHA do?')
+    state = SimpleNamespace(investigation_memory={'last_exchange': exchange})
+    winner = next_state(measure(previous_turn(PAIR), names=PAIR))
+    for source in (state, winner):
+        reply = measure(source, 'How many lines does it have?', ['PRGALPHA'], 'value')
+        assert reply['status'] == 'complete' and '300' in reply['answer']
+        assert measure(source, 'How many lines does it have?', ['PRGBETA'], 'value')['status'] != 'complete'
+    first = measure(previous_turn(PAIR), 'How many lines does the first have?', ['PRGALPHA'], 'value')
+    assert first['status'] == 'complete' and '300' in first['answer']
+
+
+def test_both_features_are_not_two_programs(corpus):
+    q = 'Which program using both CICS and SQL has the most lines?'
+    state = previous_turn(PAIR)
+    assert measure(state, q)['status'] != 'complete'
+    result = investigate(q, AppConfig(), state=state, budget=PhaseBudget([YES]),
+                         resolved_request=rank_request(q) | {'limit': 1})
+    assert result['status'] != 'complete'
+
+
+def test_multiple_outgoing_results_retain_targets(corpus, monkeypatch):
+    from cobol_rag.program_focus import remember_programs
+    tools = EvidenceTools(AppConfig())
+    ids = []
+    for owner in PAIR:
+        monkeypatch.setitem(DATA, (owner, 'calls'), [dict(target=name, name=name, caller=owner) for name in OTHER])
+        ids.append(tools.execute('query', dict(table='calls',programs=[owner]))['collection_evidence_id'])
+    exchange = remember_programs(tools, dict(status='complete', evidence_ids=ids), 'Who do PRGALPHA and PRGGAMMA call?')
+    assert exchange['plural_programs'] == OTHER
+    state = SimpleNamespace(investigation_memory={'last_exchange': exchange})
+    assert 'PRGBETA' in measure(state, 'Which of them has the most lines?')['answer']
+
+
+def test_reference_type_and_explicit_addition(corpus):
+    state = previous_turn(PAIR)
+    tools = EvidenceTools(AppConfig(),state.investigation_memory)
+    request = dict(output='list',order_by='name')
+    q = 'Which of those copybooks are used elsewhere?'
+    tools.memory['unresolved_turn'] = dict(question='unrelated')
+    assert not resolve_focus(tools, q, request).blocked
+    q = 'Rank them together with PRGBETA by lines'
+    result = investigate(q, AppConfig(), state=state, budget=PhaseBudget([YES]),
+                         resolved_request=rank_request('Rank PRGALPHA, PRGGAMMA and PRGBETA by lines'))
+    assert result['status'] == 'complete'
+    assert all(name in result['answer'] for name in PAIR + ['PRGBETA'])
+    assert 'PRGDELTA' not in result['answer']
+
+
+def test_non_metric_owner_swap_is_rejected(corpus):
+    tools = EvidenceTools(AppConfig(), previous_turn(PAIR).investigation_memory)
+    request = dict(output='list',resolved_question='What copybooks does PRGBETA use?')
+    tools.program_focus = resolve_focus(tools,'What copybooks do those programs use?',request)
+    candidate = dict(mode='technical',status='complete',answer='Books')
+    assert scope_errors(tools,candidate,[dict(programs=OTHER)],request)
+    assert not scope_errors(tools,candidate,[dict(programs=PAIR)],request)
+
+
+def test_target_filter_can_have_named_callers_outside_target(corpus):
+    tools = EvidenceTools(AppConfig(), previous_turn(PAIR).investigation_memory)
+    request = dict(output='list', call_relation={'direction': 'outgoing'})
+    tools.program_focus = resolve_focus(tools, 'Which of them calls PRGBETA?', request)
+    assert tools.program_focus.names == tuple(PAIR)
+    answer = dict(mode='technical',status='complete',answer='They both call PRGBETA')
+    relation = dict(direction='incoming_to_target',caller_scope=PAIR,
+                    target_filters=[dict(field='target',op='eq',value='PRGBETA')])
+    assert not scope_errors(tools,answer,[dict(relation=relation)],request)
+    assert scope_errors(tools,answer,[dict(relation=dict(relation,caller_scope=OTHER))],request)

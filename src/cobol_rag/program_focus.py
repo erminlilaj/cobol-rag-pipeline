@@ -16,7 +16,7 @@ def programs_named(tools, text):
 
 
 REFERENCE = re.compile(
-    r'\b(?:them|those|these|both|which ones?|the others|of the (?:two|above)|'
+    r'\b(?:them|those|these|both(?=\s+(?:programs?|members?|of)\b|[.?!,]|$)|which ones?|the others|of the (?:two|above)|'
     r'quell[ie]|quest[ie]|loro|entramb[ie]|quale dei)\b', re.I)
 COMPARATIVE = re.compile(
     r'\b(?:rank\w*|sort|largest|smallest|fewest|most|least|longest|shortest|highest|lowest|'
@@ -27,23 +27,31 @@ def previous_result(tools):
     return getattr(tools, 'previous_result_id', (tools.memory or {}).get('last_result_id'))
 
 
-def _members(tools, saved):
+def _members(tools, saved, current=None):
     recipe = saved['recipe']
-    rows, _ = tools.evaluate(recipe)
+    table = query_subject(recipe)['table']
+    base = recipe
+    while base['tool'] == 'select':
+        base = base['args']['parent']
+    if table not in {'calls', 'metrics'} and base['tool'] not in {'inventory', 'connections'}:
+        return []
+    if base['tool'] == 'connections' and not tools.call_relation(recipe):
+        return []
+    # The current turn already has the verified page. Only a count with
+    # undisplayed members needs to run the full filtered recipe again.
+    if current and (current.get('complete') or not saved.get('count_only')):
+        rows = current['member_rows']
+    else:
+        rows, _ = tools.evaluate(recipe)
     page = saved.get('displayed_page')
     count = saved.get('count_only') or (page is not None and page.get('limit') == 0)
     if 'displayed_ids' in saved and not count:
         by_id = {row['_row_id']: row for row in rows}
         rows = [by_id[i] for i in saved['displayed_ids']]
-    subject = query_subject(recipe)
-    table = subject['table']
-    base = recipe
-    while base['tool'] == 'select':
-        base = base['args']['parent']
     if table == 'calls' or base['tool'] == 'connections':
         relation = tools.call_relation(recipe) or {}
         incoming = relation.get('direction') == 'incoming_to_target'
-        if any(row.get('target_kind') == 'unresolved_variable' for row in rows):
+        if (current and current.get('unresolved_sites')) or any(row.get('target_kind') == 'unresolved_variable' for row in rows):
             return []
         if base['tool'] == 'compare':
             return [r.get('name') for r in rows]
@@ -79,38 +87,73 @@ class ProgramFocus:
     names: tuple = ()
     blocked: bool = False
     inherited: bool = False
+    filtered: bool = False
 
     def hint(self):
         if self.blocked:
             return {'clarify': 'Program list unresolved. Ask which programs to use.'}
+        if self.filtered:
+            return {'requires_filter_evidence': True}
         if self.names:
             return prompt_view({'programs': list(self.names), 'inherited': self.inherited})
         return None
+
+
+OTHER_ENTITY = re.compile(
+    r'\b(?:those|these|both|which)\s+(?:\d+\s+)?(?:copybooks?|variables?|fields?|jobs?|steps?|'
+    r'paragraphs?|datasets?|files?|tables?|records?|statements?|lines?)\b', re.I)
+SINGULAR = re.compile(r'\b(?:it|its|that program|the (?:first|second|last|winner|largest|smallest))\b', re.I)
+ADDITION = re.compile(r'\b(?:them|these programs|those programs)\s+(?:(?:together|along)\s+)?(?:plus|with|and|including)\b', re.I)
+FILTERED = re.compile(r'\bprograms?\s+(?:using|containing|that|which|with both|where)\b', re.I)
 
 
 def resolve_focus(tools, question, request):
     request = request or {}
     explicit = programs_named(tools, question)
     resolved = programs_named(tools, request.get('resolved_question'))
-    reference = bool(REFERENCE.search(question))
-    comparative = bool(request.get('measure') or request.get('aggregation') or
-                       request.get('order_by') or COMPARATIVE.search(question))
-    if len(explicit) >= 2 or explicit and (not reference or not re.search(r'\b(?:of them|of those|of these|both)\b', question, re.I)):
-        return ProgramFocus(tuple(explicit)) if comparative else ProgramFocus()
-    if reference and tools.memory.get('unresolved_turn'):
-        return ProgramFocus(blocked=True)
-    if not comparative:
-        return ProgramFocus()
     prior = previous_result(tools) or tools.memory.get('last_exchange')
-    if reference or (prior and resolved and not explicit and request.get('measurement_scope') != 'whole_corpus'):
-        names = previous_programs(tools)
-        if names:
-            tools.used_previous = len(names)
-            return ProgramFocus(tuple(names), inherited=True)
-        if prior or not resolved:
-            return ProgramFocus(blocked=True)
-        return ProgramFocus(tuple(resolved))
-    return ProgramFocus()
+    comparative = bool(request.get('measure') or request.get('aggregation') or
+                       str(request.get('order_by') or '').lower() not in {'', 'name', 'name asc'}
+                       or COMPARATIVE.search(question))
+    if OTHER_ENTITY.search(question) and not re.search(r'\b(?:those|these|both) programs\b', question, re.I):
+        return ProgramFocus()
+    if FILTERED.search(question) and comparative and not explicit:
+        return ProgramFocus(filtered=True)
+    reference = bool(REFERENCE.search(question))
+    addition = bool(explicit and ADDITION.search(question))
+    operand = reference and re.search(r'\b(?:than|calls?|calling|invokes?)\s+', question, re.I)
+    if explicit and not (addition or operand):
+        return ProgramFocus(tuple(explicit)) if comparative else ProgramFocus()
+    singular = not reference and bool(SINGULAR.search(question))
+    if not reference and not singular:
+        return ProgramFocus()
+    if tools.memory.get('unresolved_turn'):
+        return ProgramFocus(blocked=True)
+    if not comparative and not (operand or re.search(r'\b(?:those|these|both) programs\b', question, re.I)):
+        return ProgramFocus()
+    names = previous_programs(tools)
+    if singular:
+        exchange = tools.memory.get('last_exchange') or {}
+        subject = exchange.get('singular_program')
+        if names and re.search(r'\bthe (?:first|second|last)\b', question, re.I):
+            position = re.search(r'\bthe (first|second|last)\b', question, re.I)[1].lower()
+            index = {'first': 0, 'second': 1, 'last': -1}[position]
+            subject = names[index] if index < len(names) else None
+        elif not subject and names and len(names) == 1:
+            subject = names[0]
+        if subject and subject in tools.programs:
+            return ProgramFocus((subject,), inherited=True)
+        if names and len(resolved) == 1 and resolved[0] in names:
+            return ProgramFocus(tuple(resolved), inherited=True)
+        return ProgramFocus(blocked=True) if prior else ProgramFocus()
+    if names:
+        tools.used_previous = len(names)
+        if addition:
+            names = list(dict.fromkeys(names + explicit))
+        return ProgramFocus(tuple(names), inherited=True)
+    if prior or not resolved:
+        return ProgramFocus(blocked=True)
+    return ProgramFocus(tuple(resolved))
 
 
 def focus_for(tools, question, request):
@@ -126,19 +169,49 @@ def remember_programs(tools, candidate, question):
     record = tools.evidence.get(ids[0], {}) if len(ids) == 1 else {}
     measured = record.get('_artifact') == 'verified_measurement'
     rid = candidate.get('result_id')
+    result = {}
     if measured:
         names = list(record['values'])
-    elif rid:
-        try:
-            values = _members(tools, tools.saved(rid))
-        except (ToolError, OSError, ValueError, KeyError):
-            return {}
-        names = list(dict.fromkeys(str(v or '').upper() for v in values))
+        result['measured_programs'] = names
+        if record['aggregation'] in {'minimum', 'maximum'}:
+            winners = [p for p, n in record['values'].items() if n == record['value']]
+            if len(winners) == 1:
+                result['singular_program'] = winners[0]
+    else:
+        cited = [tools.evidence[eid] for eid in ids if eid in tools.evidence]
+        handles = list(dict.fromkeys(r['result_id'] for r in cited if r.get('result_id')))
+        if rid and rid not in handles:
+            handles.append(rid)
+        names = []
+        roles = set()
+        for handle in handles:
+            current = next((r for r in tools.evidence.values() if r.get('result_id') == handle
+                            and r.get('_artifact') == 'verified_collection_operation' and 'member_rows' in r), None)
+            try:
+                saved = tools.memory['collections'][handle]
+                recipe = saved['recipe']
+                relation = tools.call_relation(recipe) or {}
+                roles.add(relation.get('direction', query_subject(recipe)['table']))
+                members = _members(tools, saved, current)
+            except (ToolError, ValueError, OSError, KeyError):
+                return {}
+            if not members or len(roles) > 1:
+                return {}
+            names.extend(members)
+        if not handles:
+            calls = [r for r in cited if r.get('caller') and r.get('target')]
+            if calls:
+                if any(c.get('target_kind') == 'unresolved_variable' for c in calls):
+                    return {}
+                names = [c['caller'] if (c.get('relation') or {}).get('direction') == 'incoming_to_target'
+                         else c['target'] for c in calls]
+            else:
+                names = programs_named(tools, question)
+        names = list(dict.fromkeys(str(v or '').upper() for v in names))
         if not names or not set(names) <= set(tools.programs):
             return {}
-    else:
-        names = programs_named(tools, question)
-    result = {'measured_programs': names} if measured else {}
+    if len(names) == 1:
+        result['singular_program'] = names[0]
     if len(names) == 1 and not rid:
         previous = previous_programs(tools)
         if previous and names[0] in previous:
@@ -174,6 +247,11 @@ def scope_errors(tools, candidate, cited_rows, request):
         return []
     if focus.blocked:
         return ['Unresolved program reference. Ask the user which programs to use.']
+    if focus.filtered and any(metric_inputs(row, tools) is not None for row in cited_rows):
+        if not any(query_subject(row['recipe'])['table'] not in {'metrics', None} if row.get('recipe')
+                   else row.get('_artifact') not in {'verified_measurement', 'metrics', 'program.comments.json'}
+                   for row in cited_rows):
+            return ['Verify the requested filter before comparing program metrics.']
     if not focus.names:
         return []
     request = request or {}
@@ -189,10 +267,33 @@ def scope_errors(tools, candidate, cited_rows, request):
             coverage.add(row['program'])
         elif row.get('programs'):
             coverage.update(row['programs'])
-    metric_comparison = bool(request.get('measure') or request.get('aggregation') or
-                             request.get('order_by') or any(r.get('_artifact') == 'verified_measurement' for r in cited_rows))
-    if focus.inherited and (metric_comparison or not (request.get('call_relation') or request.get('call_relations'))):
-        if coverage - allowed or set(programs_named(tools, candidate.get('answer'))) - allowed:
+    metric_comparison = bool(request.get('measure') or request.get('aggregation') or any(
+        r.get('_artifact') == 'verified_measurement' or
+        (r.get('recipe') and query_subject(r['recipe'])['table'] == 'metrics') for r in cited_rows))
+    if focus.inherited and not metric_comparison:
+        # Returned callees/callers can legitimately be outside the subject set.
+        # Validate which side was queried, not every name in the answer.
+        relations = [row['relation'] for row in cited_rows if row.get('relation')]
+        if relations:
+            subjects = set()
+            for relation in relations:
+                if relation.get('direction') == 'incoming_to_target':
+                    values = [f['value'] for f in relation.get('target_filters', []) if f.get('op') in {'eq','in'}]
+                    subjects.update(str(p).upper() for v in values for p in (v if isinstance(v, list) else [v]))
+                elif relation.get('direction') == 'outgoing_from_callers':
+                    callers = relation.get('caller_scope')
+                    if isinstance(callers, list):
+                        subjects.update(callers)
+            if subjects:
+                # A target filter over named callers may also represent
+                # an outgoing question restricted to one specific target.
+                callers = {p for rel in relations if isinstance(rel.get('caller_scope'), list)
+                           for p in rel['caller_scope']}
+                if allowed not in (subjects, callers):
+                    return ['The call lookup changed the previous program list.']
+                return []
+    if focus.inherited:
+        if coverage - allowed or (metric_comparison and set(programs_named(tools, candidate.get('answer'))) - allowed):
             return ['The answer changed the previous program list.']
         if candidate.get('status') == 'complete' and coverage != allowed:
             return ['A complete comparison requires evidence for every program in the previous list.']
